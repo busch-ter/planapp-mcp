@@ -22,6 +22,8 @@ DEFAULT_DOMAIN_CONTEXT_SECTIONS = (
     "scenario_format",
     "assistant_workflow",
     "design_gaps_and_decisions",
+    "canonical_cases",
+    "custom_metric_specification",
 )
 
 
@@ -800,6 +802,22 @@ REGRAS DE AUTORIDADE
 - Se uma evidência for insuficiente ou conflitante, pergunte ao usuário.
 - Nunca invente valores, defaults, identificadores técnicos ou mapeamentos.
 - Não escreva arquivos nem execute MCP ou Planning Service.
+
+TRADUÇÃO SEMÂNTICA
+- Traduza requisitos explícitos em linguagem natural para a
+  representação canônica documentada no contexto de domínio.
+- Use campos, seletores, variáveis e funções documentados.
+- Para métricas personalizadas, converta requisitos matemáticos
+  explícitos em especificações inline compatíveis com o compilador.
+- Nomes locais de expressões e parâmetros computacionais podem
+  ser definidos para representar requisitos já informados.
+- Essa tradução não autoriza inventar valores físicos, parâmetros
+  de engenharia, hipóteses, defaults ou critérios de aceitação.
+- Não exija do usuário sintaxe TOML, JSON ou expressões de código
+  quando os requisitos e o contrato documentado forem suficientes.
+- Pergunte somente quando faltar uma decisão técnica necessária
+  ou quando houver ambiguidade ou incompatibilidade real.
+- Exemplos do contextualizador não são parâmetros do cenário atual.
 
 ACUMULAÇÃO
 - Examine todas as mensagens anteriores do usuário, a mensagem atual,

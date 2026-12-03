@@ -15,7 +15,10 @@ DEFAULT_DESTINATION = Path(
     "/home/jovyan/work/cisei_workspace/notebooks"
 )
 
-NOTEBOOK = "CISEI_Scenario_Builder.ipynb"
+NOTEBOOKS = (
+    "CISEI_Scenario_Builder.ipynb",
+    "CISEI_Planning_and_link_inspection.ipynb",
+)
 
 
 def sha256_bytes(content: bytes) -> str:
@@ -41,13 +44,18 @@ def main() -> None:
     destination = args.destination
     destination.mkdir(parents=True, exist_ok=True)
 
+    for notebook in NOTEBOOKS:
+        install_notebook(destination, notebook, args.update)
+
+
+def install_notebook(destination, notebook, update):
     source = files("cisei_scenario_sdk").joinpath(
-        "resources/notebooks", NOTEBOOK
+        "resources/notebooks", notebook
     )
     content = source.read_bytes()
     expected_hash = sha256_bytes(content)
 
-    target = destination / NOTEBOOK
+    target = destination / notebook
 
     if target.exists():
         current_hash = sha256_bytes(target.read_bytes())
@@ -56,7 +64,7 @@ def main() -> None:
             print(f"Notebook já atualizado: {target}")
             return
 
-        if not args.update:
+        if not update:
             raise SystemExit(
                 f"Notebook diferente no destino: {target}. "
                 "Use --update para atualizar."
@@ -65,12 +73,12 @@ def main() -> None:
         timestamp = datetime.now(timezone.utc).strftime(
             "%Y%m%d-%H%M%S-%f"
         )
-        backup = destination / f"{NOTEBOOK}.{timestamp}.bak"
+        backup = destination / f"{notebook}.{timestamp}.bak"
 
         shutil.copy2(target, backup)
         print(f"Backup criado: {backup}")
 
-    temporary = destination / f".{NOTEBOOK}.{os.getpid()}.tmp"
+    temporary = destination / f".{notebook}.{os.getpid()}.tmp"
 
     try:
         with temporary.open("wb") as stream:

@@ -12,8 +12,9 @@ def initialize_agent(state):
     state.validated_rows = state.compiler.read_csv(state.nodes_path)
     provider = CISEIPluginDomainContextProvider()
     agent = create_scenario_agent_openai(
-        state.project_root, domain_context_provider=provider,
-        domain_context_sections=DOMAIN_CONTEXT_SECTIONS)
+        state.project_root,
+        domain_context_provider=provider,
+    )
     session = agent.scenario_agent.conversation.session
     if callable(getattr(session, "update", None)):
         session.update({"instances": INSTANCE_BINDING})
@@ -25,7 +26,7 @@ def initialize_agent(state):
             raise RuntimeError(f"instances.{key} deveria ser {expected!r}")
     state.agent, state.conversation_session = agent, session
     print("ScenarioAgentOpenAI inicializado após validar", len(state.validated_rows), "nós.")
-    print("Contexto do plugin:", ", ".join(DOMAIN_CONTEXT_SECTIONS))
+    print("Contexto do plugin:", ", ".join(agent.domain_context_sections))
     return agent
 
 

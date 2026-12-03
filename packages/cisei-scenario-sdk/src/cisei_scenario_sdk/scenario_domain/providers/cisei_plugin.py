@@ -41,7 +41,7 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
     """
 
     PROVIDER_ID = "cisei_plugin"
-    PROVIDER_VERSION = "0.4.0"
+    PROVIDER_VERSION = "0.5.0"
     CONTEXT_VERSION = "1"
 
     PLUGIN_NAME = "cisei-planning-engineering"
@@ -53,6 +53,9 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
         "current_architecture": "01_CURRENT_ARCHITECTURE.md",
         "workspace_and_sdk": "02_WORKSPACE_AND_SDK.md",
         "scenario_format": "03_SCENARIO_FORMAT.md",
+        "custom_metric_specification": (
+            "11_CUSTOM_METRIC_SPECIFICATION.md"
+        ),
         "service_api_and_results": "04_SERVICE_API_AND_RESULTS.md",
         "assistant_workflow": "05_ASSISTANT_WORKFLOW.md",
         "design_gaps_and_decisions": (
@@ -69,6 +72,11 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
     }
 
     DOCUMENT_DESCRIPTIONS: dict[str, str] = {
+        "custom_metric_specification": (
+            "Implemented custom metric compiler contract, "
+            "variables, expressions, parameters, validation "
+            "and semantic translation of requirements."
+        ),
         "agent_instructions": (
             "Behavior, evidence, authority and explanation rules."
         ),
@@ -320,6 +328,7 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
             "current_architecture": IMPLEMENTED,
             "workspace_and_sdk": IMPLEMENTED,
             "scenario_format": IMPLEMENTED,
+            "custom_metric_specification": IMPLEMENTED,
             "service_api_and_results": IMPLEMENTED,
             "assistant_workflow": PROPOSAL,
             "design_gaps_and_decisions": DECISION,
