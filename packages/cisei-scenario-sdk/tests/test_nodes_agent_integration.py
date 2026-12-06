@@ -1422,9 +1422,25 @@ class NodesAgentIntegrationTests(
             if path.is_file()
         }
 
+        # O arquivo de bloqueio e infraestrutura persistente.
+        # Nao representa uma compilacao ou aprovacao de mapeamento.
+        import hashlib as _lock_hashlib
+
+        lock_path = (self.project) / ".nodes_transaction.lock"
+
+        self.assertTrue(lock_path.is_file())
+        self.assertFalse(lock_path.is_symlink())
+        self.assertEqual(lock_path.stat().st_size, 0)
+
+        expected_files = dict(original_files)
+
+        expected_files[".nodes_transaction.lock"] = (
+            _lock_hashlib.sha256(b"").hexdigest()
+        )
+
         self.assertEqual(
             final_files,
-            original_files,
+            expected_files,
         )
 
         self.assertIsNone(

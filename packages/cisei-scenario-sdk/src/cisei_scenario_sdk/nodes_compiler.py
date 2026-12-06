@@ -865,30 +865,44 @@ class NodesCompiler:
 
 
 
-    def prepare_output(self, *, overwrite_existing: bool = False) -> Path:
-        """Garante que o nodes.csv do projeto exista e seja válido.
+    def prepare_output(
+        self,
+        *,
+        overwrite_existing: bool = False,
+    ) -> Path:
+        """Prepara e valida nodes.csv sob bloqueio exclusivo do projeto."""
 
-        Deve ser chamado na preparação do projeto, antes de iniciar a conversa
-        com o LLM. Um nodes.csv existente é validado e reutilizado por padrão;
-        para reconstruí-lo a partir de data/, é necessária autorização explícita
-        com overwrite_existing=True.
-        """
-        destination = self.default_output
-        if destination.exists() and not overwrite_existing:
-            rows = self.read_csv(destination)
-            self.last_report = CompilationReport(
-                output_path=str(destination),
-                selected_sources=(self._relative(destination),),
-                rows_written=len(rows),
-                strategy="validated_existing",
-                assessments=tuple(self.analyze_sources()),
-            )
-            return destination
-
-        return self.compile_from_sources(
-            output_path=destination,
-            overwrite=overwrite_existing,
+        from .nodes_transaction import (
+            _locked,
+            _recover_locked,
         )
+
+        with _locked(self.project_path):
+            if _recover_locked(self.project_path):
+                config_in_data = self.data_path / "nodes_config.toml"
+
+                self.nodes_config_path = (
+                    config_in_data
+                    if config_in_data.is_file()
+                    else self.project_path / "nodes_config.toml"
+                )
+
+            destination = self.default_output
+            if destination.exists() and not overwrite_existing:
+                rows = self.read_csv(destination)
+                self.last_report = CompilationReport(
+                    output_path=str(destination),
+                    selected_sources=(self._relative(destination),),
+                    rows_written=len(rows),
+                    strategy="validated_existing",
+                    assessments=tuple(self.analyze_sources()),
+                )
+                return destination
+
+            return self.compile_from_sources(
+                output_path=destination,
+                overwrite=overwrite_existing,
+            )
 
     def compile(
         self,
@@ -1005,25 +1019,85 @@ class NodesCompiler:
         strategy: str,
         assessments: list[SourceAssessment],
     ) -> Path:
+        import os
+        import tempfile
+
         destination = self._destination(output_path)
         self._check_output(destination, overwrite)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        # CSV temporário e replace só após gravação completa, para evitar arquivo parcial.
-        temporary = destination.with_name(destination.name + ".tmp")
+
+        destination.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        # Cada operação possui seu próprio arquivo temporário.
+        # O temporário permanece no mesmo filesystem do destino.
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            dir=destination.parent,
+        )
+
+        temporary = Path(temporary_name)
+
         try:
-            with temporary.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=self.COLUMNS, extrasaction="raise")
+            with os.fdopen(
+                fd,
+                "w",
+                encoding="utf-8",
+                newline="",
+            ) as handle:
+
+                writer = csv.DictWriter(
+                    handle,
+                    fieldnames=self.COLUMNS,
+                    extrasaction="raise",
+                )
+
                 writer.writeheader()
                 writer.writerows(rows)
-            if destination.exists() and not overwrite:
-                raise FileExistsError(
-                    f"O arquivo já existe: {destination}. Para substituí-lo, informe overwrite=True."
+
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            # Revalida o caminho antes da publicação.
+            if self._destination(destination) != destination:
+                raise ValueError(
+                    "O caminho de saída foi alterado."
                 )
-            temporary.replace(destination)
+
+            self._check_output(destination, overwrite)
+
+            if overwrite:
+                # Substituição explicitamente autorizada.
+                os.replace(temporary, destination)
+
+            else:
+                # Publicação atômica sem sobrescrita.
+                # Se outro processo criou o destino,
+                # os.link falhará com FileExistsError.
+                os.link(temporary, destination)
+
+            # Persiste a entrada do diretório.
+            directory_fd = os.open(
+                destination.parent,
+                os.O_RDONLY | os.O_DIRECTORY,
+            )
+
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+
         finally:
-            if temporary.exists():
-                temporary.unlink()
-        selected = tuple(self._relative(table.path) for table in selected_tables)
+            # Remove exclusivamente o temporário desta operação.
+            temporary.unlink(missing_ok=True)
+
+        selected = tuple(
+            self._relative(table.path)
+            for table in selected_tables
+        )
+
         self.last_report = CompilationReport(
             output_path=str(destination),
             selected_sources=selected,
@@ -1031,23 +1105,87 @@ class NodesCompiler:
             strategy=strategy,
             assessments=tuple(assessments),
         )
+
         return destination
 
     def _destination(self, output_path: str | Path | None) -> Path:
-        destination = Path(output_path) if output_path is not None else self.default_output
+        destination = (
+            Path(output_path)
+            if output_path is not None
+            else self.default_output
+        )
+
         if not destination.is_absolute():
             destination = self.project_path / destination
-        destination = destination.resolve()
+
         if not destination.is_relative_to(self.project_path):
-            raise ValueError("O arquivo de saída deve estar dentro do projeto.")
+            raise ValueError(
+                "O arquivo de saída deve estar dentro do projeto."
+            )
+
+        relative = destination.relative_to(self.project_path)
+
+        if ".." in relative.parts:
+            raise ValueError(
+                "Caminho de saída inválido."
+            )
+
+        current = self.project_path
+
+        for part in relative.parts:
+            current = current / part
+
+            if current.is_symlink():
+                raise ValueError(
+                    "Links simbólicos não são permitidos "
+                    "no caminho de saída."
+                )
+
+        destination = destination.resolve()
+
+        if not destination.is_relative_to(self.project_path):
+            raise ValueError(
+                "O arquivo de saída deve estar dentro do projeto."
+            )
+
+        if destination.is_relative_to(self.data_path):
+            raise ValueError(
+                "O diretório data é protegido contra gravações."
+            )
+
+        if destination == self.project_path:
+            raise ValueError(
+                "O destino deve ser um arquivo."
+            )
+
+        if destination in (
+            self.project_path / "nodes_config.toml",
+            self.project_path / "scenario.toml",
+        ):
+            raise ValueError(
+                "O destino corresponde a um arquivo protegido."
+            )
+
         return destination
 
     @staticmethod
     def _check_output(destination: Path, overwrite: bool) -> None:
-        if destination.exists() and not overwrite:
-            raise FileExistsError(
-                f"O arquivo já existe: {destination}. Para substituí-lo, informe overwrite=True."
+        if destination.is_symlink():
+            raise ValueError(
+                "O arquivo de saída não pode ser um link simbólico."
             )
+
+        if destination.exists():
+            if not destination.is_file():
+                raise ValueError(
+                    "O destino não é um arquivo regular."
+                )
+
+            if not overwrite:
+                raise FileExistsError(
+                    f"O arquivo já existe: {destination}. "
+                    "Para substituí-lo, informe overwrite=True."
+                )
 
     def _relative(self, path: Path) -> str:
         try:

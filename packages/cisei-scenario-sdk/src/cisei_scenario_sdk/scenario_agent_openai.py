@@ -2817,8 +2817,6 @@ Nao retorne Markdown.
     ) -> dict[str, Any]:
         """Aplica somente uma proposta previamente validada."""
 
-        import os
-
         if (
             self._normalize_confirmation_text(message)
             != "confirmo o mapeamento do nodes csv"
@@ -2876,59 +2874,17 @@ Nao retorne Markdown.
                     "Nenhuma sobrescrita autorizada."
                 )
 
-        # O modo x impede sobrescrita de configuracao.
+        from .nodes_transaction import commit_approved_mapping
 
-        created_config = False
+        commit_approved_mapping(
+            project,
+            config_text=content,
+            source_snapshot=proposal["source_snapshot"],
+        )
 
-        try:
+        self.nodes_compiler = NodesCompiler(project)
 
-            with config_path.open(
-                "x",
-                encoding="utf-8",
-            ) as stream:
-
-                created_config = True
-
-                stream.write(content)
-                stream.flush()
-
-                os.fsync(stream.fileno())
-
-            # Nova instancia para reconhecer a
-            # configuracao criada nesta etapa.
-
-            self.nodes_compiler = NodesCompiler(
-                project
-            )
-
-            self.nodes_compiler.prepare_output(
-                overwrite_existing=False,
-            )
-
-            self.nodes_compiler.read_csv(
-                nodes_path
-            )
-
-        except Exception:
-
-            # Remove apenas a configuracao criada
-            # nesta operacao, se a compilacao falhou
-            # antes de produzir nodes.csv.
-
-            if (
-                created_config
-                and not nodes_path.exists()
-                and not nodes_path.is_symlink()
-                and not config_path.is_symlink()
-                and config_path.is_file()
-                and config_path.read_text(
-                    encoding="utf-8"
-                ) == content
-            ):
-
-                config_path.unlink()
-
-            raise
+        self.nodes_compiler.read_csv(nodes_path)
 
         self.pending_nodes_mapping = None
 
