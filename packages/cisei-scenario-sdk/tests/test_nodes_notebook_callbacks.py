@@ -51,8 +51,20 @@ class NotebookCallbackTests(unittest.TestCase):
         )
 
         self.rows = [
-            {"site_id": "0001"},
-            {"site_id": "0002"},
+            {
+                "site_id": "0001",
+                "lat": "-28.70",
+                "lon": "-49.50",
+                "x": "",
+                "y": "",
+            },
+            {
+                "site_id": "0002",
+                "lat": "-28.72",
+                "lon": "-49.52",
+                "x": "",
+                "y": "",
+            },
         ]
 
         self.state = SimpleNamespace(
@@ -304,9 +316,17 @@ class NotebookCallbackTests(unittest.TestCase):
             report["confirmed"]
         )
 
-        self.state.compiler.read_csv.assert_called_once_with(
-            self.state.nodes_path
+        self.assertEqual(
+            self.state.compiler.read_csv.call_count,
+            2,
         )
+
+        for call in self.state.compiler.read_csv.call_args_list:
+            self.assertEqual(
+                call.args,
+                (self.state.nodes_path,),
+            )
+            self.assertEqual(call.kwargs, {})
 
         self.agent.scenario.generate_toml.assert_called_once_with(
             require_confirmation=False

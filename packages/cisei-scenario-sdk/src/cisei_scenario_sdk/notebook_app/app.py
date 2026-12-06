@@ -20,7 +20,16 @@ from .validation import validate_existing, validate_profiles
 class ScenarioBuilderApp:
     """Controlador de widgets; nenhuma chamada ao LLM é feita na construção."""
 
-    def __init__(self, project_name, *, workspace, code_root, sdk_base_url):
+    def __init__(
+        self,
+        project_name,
+        *,
+        workspace,
+        code_root,
+        sdk_base_url,
+        on_project_files_changed=None,
+    ):
+        self.on_project_files_changed = on_project_files_changed
         install_example_projects(workspace)
         self.state = create_state(project_name, Path(workspace), Path(code_root))
         self.sdk_base_url = sdk_base_url
@@ -164,6 +173,13 @@ class ScenarioBuilderApp:
                 "<b>Fase SCENARIO:</b> "
                 "validação de nodes.csv pendente"
             )
+
+        callback = getattr(
+            self, "on_project_files_changed", None
+        )
+
+        if callback is not None:
+            callback()
 
     def _prepare_current_nodes(self):
 

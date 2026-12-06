@@ -21,6 +21,10 @@ class SharedValidationTests(unittest.TestCase):
         self.text = (
             '[scenario]\n'
             'working_crs = "EPSG:31982"\n'
+            '[instances]\n'
+            'source = "nodes.csv"\n'
+            'format = "csv"\n'
+            'profile_column = "device_profile"\n'
         )
 
         self.status = {
@@ -45,10 +49,28 @@ class SharedValidationTests(unittest.TestCase):
             scenario_path=self.root / "scenario.toml",
         )
 
-        self.state.nodes_path.write_bytes(b"original inventory")
+        self.state.nodes_path.write_text(
+            "site_id,device_profile,kind,lat,lon,x,y,"
+            "mount_height_m,connected,can_route,rank\n"
+            "0001,lorawan_meter,leaf,-28.70,-49.50,,,"
+            "7.0,FALSE,FALSE,inf\n",
+            encoding="utf-8",
+        )
 
         self.state.compiler.read_csv.return_value = [
-            {"site_id": "0001"}
+            {
+                "site_id": "0001",
+                "device_profile": "lorawan_meter",
+                "kind": "leaf",
+                "lat": "-28.70",
+                "lon": "-49.50",
+                "x": "",
+                "y": "",
+                "mount_height_m": "7.0",
+                "connected": "FALSE",
+                "can_route": "FALSE",
+                "rank": "inf",
+            }
         ]
 
         self.local_report = {
@@ -197,6 +219,8 @@ class SharedValidationTests(unittest.TestCase):
         report = workflow.validate_current(self.state)
         self.assertTrue(report["validation_ok"])
 
+        reads_before = self.state.compiler.read_csv.call_count
+
         self.status["confirmed"] = True
 
         self.state.nodes_path.write_bytes(b"invalid inventory")
@@ -211,7 +235,8 @@ class SharedValidationTests(unittest.TestCase):
             self.generate()
 
         self.assertEqual(
-            self.state.compiler.read_csv.call_count, 2
+            self.state.compiler.read_csv.call_count,
+            reads_before + 1,
         )
 
         self.assert_no_remote()
@@ -281,7 +306,9 @@ class SharedValidationTests(unittest.TestCase):
     def test_SV12_validation_preserves_inventory(self):
         before = self.state.nodes_path.read_bytes()
 
-        workflow.validate_current(self.state)
+        report = workflow.validate_current(self.state)
+
+        self.assertTrue(report["validation_ok"])
 
         self.assertEqual(
             self.state.nodes_path.read_bytes(),

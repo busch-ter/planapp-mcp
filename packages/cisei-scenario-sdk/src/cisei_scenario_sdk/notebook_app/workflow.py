@@ -2,9 +2,61 @@ import json
 import os
 import tomllib
 import uuid
+import shutil
+import tempfile
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from ..nodes_compiler import NodesCompiler
+
+from ..nodes_transaction import (
+    TRANSACTION as NODES_TRANSACTION,
+    _digest,
+    _locked,
+)
+
+from ..scenario_transaction import (
+    TRANSACTION as SCENARIO_TRANSACTION,
+    commit_locked,
+)
+
 from .agent import chat, conversation_state
 from .validation import validate_profiles, validate_sdk_text
 from .offline_validation import validate_project
+from ..nodes_coordinates import (
+    resolve_coordinates,
+    persist_coordinates,
+)
+from .provenance import (
+    inventory_digest,
+    register_coordinate_resolution,
+)
+
+
+def _coordinate_preview(state, parsed):
+    """Resolve coordenadas em memoria, sem modificar nodes.csv."""
+
+    working_crs = parsed.get("scenario", {}).get("working_crs")
+
+    rows = state.compiler.read_csv(state.nodes_path)
+
+    resolved = resolve_coordinates(rows, working_crs)
+
+    changed = sum(
+        before["x"] != after["x"]
+        or before["y"] != after["y"]
+        for before, after in zip(rows, resolved)
+    )
+
+    return {
+        "working_crs": working_crs,
+        "rows_checked": len(rows),
+        "rows_already_resolved": len(rows) - changed,
+        "rows_to_resolve": changed,
+        "coordinates_resolvable": True,
+        "coordinates_persisted": changed == 0,
+    }
 
 
 def _validate_local_text(state, text):
@@ -21,6 +73,28 @@ def _validate_local_text(state, text):
         state.project_root,
         toml_text=text,
     )
+
+    if (
+        report.get("level1_ok") is True
+        and not diagnostic["profiles_without_device_definition"]
+    ):
+        report = dict(report)
+
+        try:
+            report["coordinate_validation"] = _coordinate_preview(
+                state, parsed
+            )
+
+        except (ValueError, TypeError, RuntimeError) as exc:
+            report["level1_ok"] = False
+            report["errors"] = [
+                *(report.get("errors") or []),
+                f"Validação cartográfica: {exc}",
+            ]
+            report["coordinate_validation"] = {
+                "coordinates_resolvable": False,
+                "coordinates_persisted": False,
+            }
 
     return diagnostic, report
 
@@ -88,47 +162,277 @@ def confirm(state):
 
 
 def generate(state, *, overwrite=False, base_url, workspace):
+    """Publish a confirmed scenario through a recoverable transaction."""
+
+    root = state.nodes_path.parent
+
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("Diretorio de projeto invalido.")
+
+    if (
+        state.project_root.resolve() != root.resolve()
+        or state.nodes_path != root / "nodes.csv"
+        or state.scenario_path != root / "scenario.toml"
+    ):
+        raise ValueError("Caminhos canonicos inconsistentes.")
+
+    with _locked(root):
+
+        pending = root / NODES_TRANSACTION
+
+        if pending.exists() or pending.is_symlink():
+            raise RuntimeError(
+                "Existe uma transacao de inventario pendente."
+            )
+
+        pending = root / SCENARIO_TRANSACTION
+
+        if pending.exists() or pending.is_symlink():
+            raise RuntimeError(
+                "Existe uma transacao de cenario pendente. "
+                "Recupere a transacao antes de gerar novamente."
+            )
+
+        return _generate_locked(
+            state,
+            overwrite=overwrite,
+            base_url=base_url,
+            workspace=workspace,
+        )
+
+
+def _generate_locked(
+    state, *, overwrite=False, base_url, workspace
+):
     status = conversation_state(state)
 
     if status.get("nodes_ready") is not True:
-        raise RuntimeError("nodes.csv ainda não está pronto.")
+        raise RuntimeError("Inventario ainda nao preparado.")
 
     if status.get("phase") != "SCENARIO":
-        raise RuntimeError("O agente ainda não está na fase SCENARIO.")
+        raise RuntimeError("Fase SCENARIO obrigatoria.")
 
     for key in ("valid", "complete", "confirmed"):
         if status.get(key) is not True:
-            raise RuntimeError(f"Geração bloqueada: {key} não está verdadeiro.")
+            raise RuntimeError(
+                f"Geracao bloqueada: {key} nao esta verdadeiro."
+            )
+
+    root = state.nodes_path.parent
+
+    if state.scenario_path.is_symlink():
+        raise ValueError("scenario.toml simbolico protegido.")
+
     if state.scenario_path.exists() and not overwrite:
-        raise FileExistsError(f"{state.scenario_path} já existe; habilite substituição explicitamente.")
+        raise FileExistsError(state.scenario_path)
+
     text = state.agent.scenario.generate_toml()
 
+    parsed = tomllib.loads(text)
+
+    working_crs = parsed.get(
+        "scenario", {}
+    ).get("working_crs")
+
+    if parsed.get("instances", {}).get("source") != "nodes.csv":
+        raise ValueError(
+            "A geracao definitiva exige instances.source=nodes.csv."
+        )
+
+    before_digest = inventory_digest(state.nodes_path)
+
+    if before_digest is None:
+        raise ValueError("Inventario canonico invalido.")
+
+    expected_before = {
+        "nodes.csv": before_digest,
+        "scenario.toml": (
+            _digest(state.scenario_path)
+            if state.scenario_path.exists()
+            else None
+        ),
+    }
+
+    # Validate the current project without modifying it.
     state.compiler.read_csv(state.nodes_path)
 
-    diagnostic, report = _validate_local_text(state, text)
+    diagnostic, report = _validate_local_text(
+        state,
+        text,
+    )
 
     print("=== VALIDAÇÃO LOCAL ===")
-    print(json.dumps(report, indent=2, ensure_ascii=False))
+    print(json.dumps(
+        report,
+        indent=2,
+        ensure_ascii=False,
+    ))
 
     _require_local_approval(diagnostic, report)
-    sdk = validate_sdk_text(state, text, base_url=base_url, workspace=workspace)
-    print("=== VALIDAÇÃO DO SDK ===")
-    print(json.dumps(sdk, indent=2, ensure_ascii=False, default=str))
-    if not sdk["sdk_ok"]:
-        raise ValueError("Validação do SDK reprovada: " + "; ".join(map(str, sdk.get("validation_errors", []))))
-    # Arquivo temporário exclusivo, sem tocar no original até a validação terminar.
-    tmp = state.scenario_path.with_name(f".scenario.{uuid.uuid4().hex}.tmp")
+
+    if inventory_digest(state.nodes_path) != before_digest:
+        raise RuntimeError(
+            "Inventario alterado durante a validacao local."
+        )
+
+    staging = Path(
+        tempfile.mkdtemp(
+            prefix=".scenario_staging.",
+            dir=root,
+        )
+    )
+
     try:
-        with tmp.open("x", encoding="utf-8") as handle:
+        staged_nodes = staging / "nodes.csv"
+        staged_scenario = staging / "scenario.toml"
+
+        # Work exclusively on a private copy.
+        shutil.copy2(
+            state.nodes_path,
+            staged_nodes,
+        )
+
+        if _digest(staged_nodes) != before_digest:
+            raise RuntimeError(
+                "Inventario alterado durante a copia."
+            )
+
+        resolution = persist_coordinates(
+            staged_nodes,
+            working_crs,
+            expected_sha256=before_digest,
+        )
+
+        with staged_scenario.open(
+            "x",
+            encoding="utf-8",
+        ) as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        if not overwrite and state.scenario_path.exists():
-            raise FileExistsError(state.scenario_path)
-        tmp.replace(state.scenario_path)
+
+        if expected_before["scenario.toml"] is not None:
+            os.chmod(
+                staged_scenario,
+                state.scenario_path.stat().st_mode & 0o777,
+            )
+
+        staged_state = SimpleNamespace(
+            project_root=staging,
+            nodes_path=staged_nodes,
+            scenario_path=staged_scenario,
+            compiler=NodesCompiler(staging),
+        )
+
+        rows = staged_state.compiler.read_csv(
+            staged_nodes
+        )
+
+        if len(rows) != resolution["rows_checked"]:
+            raise RuntimeError(
+                "Quantidade de registros alterada."
+            )
+
+        if resolve_coordinates(rows, working_crs) != rows:
+            raise RuntimeError(
+                "Inventario preparado ainda nao resolvido."
+            )
+
+        expected_after = {
+            "nodes.csv": _digest(staged_nodes),
+            "scenario.toml": _digest(staged_scenario),
+        }
+
+        if (
+            expected_after["nodes.csv"]
+            != resolution["after_sha256"]
+        ):
+            raise RuntimeError(
+                "Hash do inventario preparado divergente."
+            )
+
+        # Validate the exact staged inventory locally.
+        diagnostic, report = _validate_local_text(
+            staged_state,
+            text,
+        )
+
+        print("=== VALIDAÇÃO LOCAL DO INVENTÁRIO RESOLVIDO ===")
+        print(json.dumps(
+            report,
+            indent=2,
+            ensure_ascii=False,
+        ))
+
+        _require_local_approval(
+            diagnostic,
+            report,
+        )
+
+        # Validate the resolved inventory through the SDK.
+        sdk = validate_sdk_text(
+            staged_state,
+            text,
+            base_url=base_url,
+            workspace=workspace,
+        )
+
+        print("=== VALIDAÇÃO DO SDK ===")
+        print(json.dumps(
+            sdk,
+            indent=2,
+            ensure_ascii=False,
+            default=str,
+        ))
+
+        if not sdk["sdk_ok"]:
+            raise ValueError(
+                "Validação do SDK reprovada: "
+                + "; ".join(
+                    map(
+                        str,
+                        sdk.get("validation_errors", []),
+                    )
+                )
+            )
+
+        # Register and publish the validated pair.
+        commit_locked(
+            root,
+            staging,
+            expected_before=expected_before,
+            expected_after=expected_after,
+            overwrite=overwrite,
+        )
+
+        if (
+            inventory_digest(state.nodes_path)
+            != resolution["after_sha256"]
+        ):
+            raise RuntimeError(
+                "Inventario publicado divergente."
+            )
+
+        register_coordinate_resolution(
+            state,
+            resolution,
+        )
+
+        print("=== RESOLUCAO CARTOGRAFICA ===")
+        print(json.dumps(
+            resolution,
+            indent=2,
+            ensure_ascii=False,
+        ))
+
     finally:
-        tmp.unlink(missing_ok=True)
+        # Once registered, staging has been renamed to
+        # .scenario_transaction. Never remove that journal.
+        if staging.exists():
+            shutil.rmtree(staging)
+
     print("scenario.toml salvo:", state.scenario_path)
+
     return text
 
 

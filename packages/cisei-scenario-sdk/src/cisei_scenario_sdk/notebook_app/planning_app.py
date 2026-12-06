@@ -187,19 +187,22 @@ def build_candidates():
         raise RuntimeError('Confirme a configuração na interface primeiro.')
     # Snapshot: alterações na interface não afetam a sessão já aberta.
     active = dict(config)
-    if geo is not None:
-        geo.close_worker()
-        geo = None
-    client = PlanningClient('http://network-service:8080', workspace=str(WORKSPACE), timeout=active['geo_timeout'])
-    project = PlanningProject(str(active['path']))
-    scenario = client.open_project(project, planner=active['planner'])
-    kwargs = dict(planner=active['planner'], primary_tech=active['primary_tech'], limit_m=active['limit_m'])
-    for key in ('degree','sector_aware'):
-        if active[key] is not None: kwargs[key]=active[key]
-    if active['planner']=='graph':
-        print('Atenção: confirme no backend GraphPlanner se limit_m/degree são aplicados; a interface não altera regras do TOML.')
-    candidates = scenario.build_candidate_edges(**kwargs)
-    plot_network(scenario.export_result(), kind='candidate', save_path=project.path / 'candidate_network.html');
+    from cisei_scenario_sdk.planning_guard import planning_access
+
+    with planning_access(active['path']):
+        if geo is not None:
+            geo.close_worker()
+            geo = None
+        client = PlanningClient('http://network-service:8080', workspace=str(WORKSPACE), timeout=active['geo_timeout'])
+        project = PlanningProject(str(active['path']))
+        scenario = client.open_project(project, planner=active['planner'])
+        kwargs = dict(planner=active['planner'], primary_tech=active['primary_tech'], limit_m=active['limit_m'])
+        for key in ('degree','sector_aware'):
+            if active[key] is not None: kwargs[key]=active[key]
+        if active['planner']=='graph':
+            print('Atenção: confirme no backend GraphPlanner se limit_m/degree são aplicados; a interface não altera regras do TOML.')
+        candidates = scenario.build_candidate_edges(**kwargs)
+        plot_network(scenario.export_result(), kind='candidate', save_path=project.path / 'candidate_network.html');
 
 
 def inspect_candidates():

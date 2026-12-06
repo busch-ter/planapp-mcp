@@ -131,3 +131,156 @@ def update_preparation_report(state, report):
     state.preparation_report = current
 
     return current
+
+
+
+def register_coordinate_resolution(state, resolution):
+    """Register a verified coordinate-only inventory transformation.
+
+    Preserve known compilation provenance only when the previous
+    inventory digest matches the transformation input.
+    """
+
+    before = resolution["before_sha256"]
+    after = resolution["after_sha256"]
+
+    rows_checked = resolution["rows_checked"]
+    rows_updated = resolution["rows_updated"]
+
+    working_crs = resolution["working_crs"]
+
+    if resolution.get("coordinates_persisted") is not True:
+        raise ValueError(
+            "Coordinate resolution was not persisted"
+        )
+
+    if not isinstance(working_crs, str) or not working_crs.strip():
+        raise ValueError(
+            "Missing coordinate resolution CRS"
+        )
+
+    if (
+        type(rows_checked) is not int
+        or type(rows_updated) is not int
+        or rows_checked <= 0
+        or not 0 <= rows_updated <= rows_checked
+    ):
+        raise ValueError(
+            "Invalid coordinate resolution counts"
+        )
+
+    for digest in (before, after):
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(c not in "0123456789abcdef" for c in digest)
+        ):
+            raise ValueError(
+                "Invalid coordinate resolution digest"
+            )
+
+    if (rows_updated == 0) != (before == after):
+        raise ValueError(
+            "Inconsistent coordinate resolution digests"
+        )
+
+    current_digest = inventory_digest(state.nodes_path)
+
+    if current_digest != after:
+        raise ValueError(
+            "Inventory does not match coordinate resolution"
+        )
+
+    previous_digest = getattr(
+        state, "inventory_sha256", None
+    )
+
+    previous_origin = getattr(
+        state, "inventory_provenance", None
+    )
+
+    origin_verified = (
+        previous_digest == before
+        and isinstance(previous_origin, dict)
+    )
+
+    if origin_verified:
+        origin = dict(previous_origin)
+    else:
+        origin = {
+            "inventory_origin": "unknown",
+            "original_strategy": None,
+            "original_selected_sources": [],
+            "original_rows_written": None,
+        }
+
+    previous_report = getattr(
+        state, "preparation_report", None
+    )
+
+    report_verified = (
+        origin_verified
+        and isinstance(previous_report, dict)
+        and previous_report.get("inventory_sha256") == before
+        and previous_report.get("report_matches_inventory") is True
+    )
+
+    report = (
+        dict(previous_report)
+        if report_verified
+        else {}
+    )
+
+    coordinate_resolution = {
+        "working_crs": working_crs,
+        "rows_checked": rows_checked,
+        "rows_updated": rows_updated,
+        "before_sha256": before,
+        "after_sha256": after,
+        "coordinates_persisted": True,
+    }
+
+    previous_resolution = origin.get(
+        "coordinate_resolution"
+    )
+
+    # Preserve the last actual transformation on a no-op.
+    if (
+        rows_updated == 0
+        and isinstance(previous_resolution, dict)
+        and previous_resolution.get("after_sha256") == after
+        and previous_resolution.get("working_crs") == working_crs
+    ):
+        coordinate_resolution = dict(previous_resolution)
+
+    origin["coordinate_resolution"] = coordinate_resolution
+
+    report.update(origin)
+
+    report.update({
+        "output_path": str(state.nodes_path),
+        "strategy": (
+            "coordinate_resolution"
+            if rows_updated
+            else "validated_existing"
+        ),
+        "selected_sources": ["nodes.csv"],
+        "rows_written": rows_updated,
+        "rows_validated": rows_checked,
+        "inventory_sha256": after,
+        "report_matches_inventory": True,
+        "coordinate_validation": {
+            "working_crs": working_crs,
+            "rows_checked": rows_checked,
+            "rows_to_resolve": 0,
+            "rows_already_resolved": rows_checked,
+            "coordinates_resolvable": True,
+            "coordinates_persisted": True,
+        },
+    })
+
+    state.inventory_sha256 = after
+    state.inventory_provenance = origin
+    state.preparation_report = report
+
+    return report
