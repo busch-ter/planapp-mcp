@@ -2396,12 +2396,203 @@ Nao retorne Markdown.
                 "merge_mode": config.merge_mode,
             }
 
+    @staticmethod
+    def _safe_nodes_compilation_diagnostic(exc):
+        """Extract only authorized structural diagnostics."""
+
+        canonical_fields = {
+            "site_id",
+            "device_profile",
+            "kind",
+            "lat",
+            "lon",
+            "x",
+            "y",
+            "mount_height_m",
+            "connected",
+            "can_route",
+            "rank",
+        }
+
+        allowed_codes = {
+            "missing_required_fields",
+            "invalid_canonical_rows",
+            "empty_inventory",
+            "missing_source_columns",
+            "missing_site_id",
+            "duplicate_site_id",
+            "conflicting_field_values",
+            "incompatible_inventories",
+            "empty_source",
+            "duplicate_source",
+            "empty_sources",
+            "invalid_merge_mode",
+        }
+
+        allowed_stages = {
+            "canonical_validation",
+            "source_reading",
+            "source_consolidation",
+        }
+
+        count_fields = {
+            "total_rows",
+            "affected_rows",
+            "rows_with_missing_fields",
+            "rows_with_other_errors",
+            "source_count",
+            "missing_column_count",
+            "missing_id_count",
+            "extra_id_count",
+            "reference_row_count",
+            "source_row_count",
+        }
+
+        visited = set()
+        current = exc
+
+        for _ in range(8):
+
+            if current is None:
+                break
+
+            if id(current) in visited:
+                break
+
+            visited.add(id(current))
+
+            raw = getattr(
+                current,
+                "diagnostic",
+                None,
+            )
+
+            if isinstance(raw, dict):
+
+                code = raw.get("code")
+                stage = raw.get("stage")
+
+                if (
+                    isinstance(code, str)
+                    and code in allowed_codes
+                    and isinstance(stage, str)
+                    and stage in allowed_stages
+                ):
+
+                    safe = {
+                        "code": code,
+                        "stage": stage,
+                    }
+
+                    for key in sorted(count_fields):
+
+                        value = raw.get(key)
+
+                        if (
+                            type(value) is int
+                            and value >= 0
+                        ):
+                            safe[key] = value
+
+                    for key in (
+                        "missing_fields",
+                        "affected_fields",
+                    ):
+
+                        values = raw.get(key)
+
+                        if isinstance(
+                            values,
+                            (list, tuple),
+                        ):
+
+                            safe[key] = sorted({
+                                value
+                                for value in values
+                                if isinstance(value, str)
+                                and value in canonical_fields
+                            })
+
+                    counts = raw.get(
+                        "missing_field_counts"
+                    )
+
+                    if isinstance(counts, dict):
+
+                        safe["missing_field_counts"] = {
+                            key: value
+                            for key, value in counts.items()
+                            if key in canonical_fields
+                            and type(value) is int
+                            and value >= 0
+                        }
+
+                    field = raw.get("field")
+
+                    if (
+                        isinstance(field, str)
+                        and field in canonical_fields
+                    ):
+                        safe["field"] = field
+
+                    merge_mode = raw.get(
+                        "merge_mode"
+                    )
+
+                    if merge_mode in (
+                        "concat",
+                        "join_by_site_id",
+                    ):
+                        safe["merge_mode"] = merge_mode
+
+                    recoverable = raw.get(
+                        "recoverable"
+                    )
+
+                    if type(recoverable) is bool:
+                        safe["recoverable"] = recoverable
+
+                    return safe
+
+            current = getattr(
+                current,
+                "__cause__",
+                None,
+            )
+
+        return None
+
     def _nodes_mapping_diagnostic(
         self,
         exc: Exception,
         stage: str,
     ) -> dict[str, Any]:
         """Diagnostico estrutural sem expor registros brutos."""
+
+        if stage == "experimental_compilation":
+
+            structured = (
+                self._safe_nodes_compilation_diagnostic(
+                    exc
+                )
+            )
+
+            if structured is not None:
+
+                return {
+                    "stage": stage,
+                    "error_type": type(exc).__name__,
+                    "detail": (
+                        "Revise o mapeamento com base "
+                        "nos campos e contagens informados. "
+                        "Nao invente valores, nao descarte "
+                        "registros e nao altere as fontes. "
+                        "Solicite ao usuario somente as "
+                        "informacoes que nao puder obter."
+                    ),
+                    "compiler_diagnostic": structured,
+                }
+
 
         diagnostic = {
             "stage": stage,

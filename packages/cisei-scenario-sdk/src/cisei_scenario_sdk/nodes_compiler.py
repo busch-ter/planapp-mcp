@@ -11,6 +11,14 @@ from typing import Any, Iterable, Mapping
 class NodesValidationError(ValueError):
     """Dados insuficientes, ambíguos ou inconsistentes para gerar nodes.csv."""
 
+    def __init__(self, message, *, diagnostic=None):
+        super().__init__(message)
+        self.diagnostic = (
+            dict(diagnostic)
+            if diagnostic is not None
+            else {}
+        )
+
 
 @dataclass(frozen=True)
 class SourceAssessment:
@@ -157,7 +165,13 @@ class NodesCompiler:
         seen_ids: set[str] = set()
         errors: list[str] = []
 
+        missing_field_counts: dict[str, int] = {}
+        missing_rows = 0
+        total_rows = 0
+
         for row_number, source in enumerate(rows, start=2):
+            total_rows += 1
+
             row = {
                 column: (
                     "" if source.get(column) is None
@@ -166,9 +180,26 @@ class NodesCompiler:
                 for column in cls.COLUMNS
             }
             try:
-                for field in cls.REQUIRED:
-                    if not row[field]:
-                        raise ValueError(f"campo obrigatório '{field}' ausente.")
+                missing_fields = sorted(
+                    field
+                    for field in cls.REQUIRED
+                    if not row[field]
+                )
+
+                if missing_fields:
+                    missing_rows += 1
+
+                    for field in missing_fields:
+                        missing_field_counts[field] = (
+                            missing_field_counts.get(field, 0) + 1
+                        )
+
+                    raise ValueError(
+                        "; ".join(
+                            f"campo obrigatório '{field}' ausente."
+                            for field in missing_fields
+                        )
+                    )
 
                 site_id = row["site_id"]
                 if site_id in seen_ids:
@@ -225,11 +256,46 @@ class NodesCompiler:
                 errors.append(f"Linha {row_number}: {exc}")
 
         if errors:
+
+            diagnostic = {
+                "code": (
+                    "missing_required_fields"
+                    if missing_field_counts
+                    else "invalid_canonical_rows"
+                ),
+                "stage": "canonical_validation",
+                "total_rows": total_rows,
+                "affected_rows": len(errors),
+                "rows_with_missing_fields": missing_rows,
+                "rows_with_other_errors": (
+                    len(errors) - missing_rows
+                ),
+                "missing_fields": sorted(
+                    missing_field_counts
+                ),
+                "missing_field_counts": {
+                    field: missing_field_counts[field]
+                    for field in sorted(missing_field_counts)
+                },
+                "recoverable": True,
+            }
+
             raise NodesValidationError(
-                "Não foi possível validar os nós:\n- " + "\n- ".join(errors)
+                "Não foi possível validar os nós:\n- "
+                + "\n- ".join(errors),
+                diagnostic=diagnostic,
             )
         if not validated:
-            raise NodesValidationError("Nenhum registro disponível para gerar nodes.csv.")
+            raise NodesValidationError(
+                "Nenhum registro disponível para gerar nodes.csv.",
+                diagnostic={
+                    "code": "empty_inventory",
+                    "stage": "canonical_validation",
+                    "total_rows": 0,
+                    "affected_rows": 0,
+                    "recoverable": True,
+                },
+            )
         return validated
 
     @classmethod
@@ -721,7 +787,21 @@ class NodesCompiler:
 
             # A validacao canonica existente continua
             # sendo a autoridade final.
-            validated = self.validate_rows(records)
+            try:
+                validated = self.validate_rows(records)
+
+            except NodesValidationError as exc:
+
+                if exc.diagnostic:
+                    exc.diagnostic["merge_mode"] = (
+                        config.merge_mode
+                    )
+
+                    exc.diagnostic["source_count"] = (
+                        len(config.sources)
+                    )
+
+                raise
 
         except GenericSourceError as exc:
 
@@ -733,8 +813,16 @@ class NodesCompiler:
                 tuple(assessments),
             )
 
+            diagnostic = dict(
+                getattr(exc, "diagnostic", {})
+            )
+
+            if diagnostic and "config" in locals():
+                diagnostic["merge_mode"] = config.merge_mode
+
             raise NodesValidationError(
-                f"Adaptador generico: {exc}"
+                f"Adaptador generico: {exc}",
+                diagnostic=diagnostic,
             ) from exc
 
         except NodesValidationError:

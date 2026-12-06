@@ -15,6 +15,14 @@ from pyproj import CRS, Transformer
 class GenericSourceError(ValueError):
     """Configuracao ou dados insuficientes/inconsistentes."""
 
+    def __init__(self, message, *, diagnostic=None):
+        super().__init__(message)
+        self.diagnostic = (
+            dict(diagnostic)
+            if diagnostic is not None
+            else {}
+        )
+
 
 CANONICAL_COLUMNS = frozenset({
     "site_id",
@@ -372,10 +380,8 @@ def read_generic_source(
         )
 
         if missing:
-            raise GenericSourceError(
-                f"Colunas ausentes em {config.file}: "
-                f"{sorted(missing)}"
-            )
+            raise GenericSourceError(f"Colunas ausentes em {config.file}: "
+                f"{sorted(missing)}", diagnostic={'code': 'missing_source_columns', 'stage': 'source_reading', 'missing_column_count': len(missing), 'affected_fields': sorted((target for target, original in config.columns.items() if original in missing)), 'recoverable': True})
 
         for original in reader:
 
@@ -410,21 +416,20 @@ def read_generic_source(
 
             except Exception as exc:
                 raise GenericSourceError(
-                    f"{config.file}:{line}: {exc}"
+                    f"{config.file}:{line}: {exc}",
+                    diagnostic=getattr(
+                        exc, "diagnostic", {}
+                    ),
                 ) from exc
 
             if not row.get("site_id"):
-                raise GenericSourceError(
-                    f"{config.file}:{line}: "
-                    "site_id ausente."
-                )
+                raise GenericSourceError(f"{config.file}:{line}: "
+                    "site_id ausente.", diagnostic={'code': 'missing_site_id', 'stage': 'source_reading', 'field': 'site_id', 'recoverable': True})
 
             rows.append(row)
 
     if not rows:
-        raise GenericSourceError(
-            f"Fonte sem registros: {config.file}"
-        )
+        raise GenericSourceError(f"Fonte sem registros: {config.file}", diagnostic={'code': 'empty_source', 'stage': 'source_reading', 'affected_rows': 0, 'recoverable': True})
 
     return rows
 
@@ -565,9 +570,7 @@ def merge_generic_sources(
     """
 
     if not sources:
-        raise GenericSourceError(
-            "Nenhuma fonte para consolidacao."
-        )
+        raise GenericSourceError("Nenhuma fonte para consolidacao.", diagnostic={'code': 'empty_sources', 'stage': 'source_consolidation', 'source_count': 0, 'recoverable': True})
 
     merged: dict[str, dict[str, Any]] = {}
 
@@ -580,14 +583,10 @@ def merge_generic_sources(
     for source_name, rows in sources:
 
         if source_name in inventories:
-            raise GenericSourceError(
-                f"Fonte repetida: {source_name}"
-            )
+            raise GenericSourceError(f"Fonte repetida: {source_name}", diagnostic={'code': 'duplicate_source', 'stage': 'source_consolidation', 'recoverable': True})
 
         if not rows:
-            raise GenericSourceError(
-                f"Fonte vazia: {source_name}"
-            )
+            raise GenericSourceError(f"Fonte vazia: {source_name}", diagnostic={'code': 'empty_source', 'stage': 'source_consolidation', 'affected_rows': 0, 'recoverable': True})
 
         source_ids: set[str] = set()
 
@@ -596,17 +595,13 @@ def merge_generic_sources(
             raw_id = row.get("site_id")
 
             if _is_missing(raw_id):
-                raise GenericSourceError(
-                    f"{source_name}: site_id ausente."
-                )
+                raise GenericSourceError(f"{source_name}: site_id ausente.", diagnostic={'code': 'missing_site_id', 'stage': 'source_consolidation', 'field': 'site_id', 'recoverable': True})
 
             site_id = str(raw_id).strip()
 
             if site_id in source_ids:
-                raise GenericSourceError(
-                    f"{source_name}: site_id duplicado: "
-                    f"{site_id}"
-                )
+                raise GenericSourceError(f"{source_name}: site_id duplicado: "
+                    f"{site_id}", diagnostic={'code': 'duplicate_site_id', 'stage': 'source_consolidation', 'field': 'site_id', 'recoverable': True})
 
             source_ids.add(site_id)
 
@@ -663,12 +658,10 @@ def merge_generic_sources(
                         (site_id, field_name)
                     ]
 
-                    raise GenericSourceError(
-                        f"Conflito para site_id={site_id!r}, "
+                    raise GenericSourceError(f"Conflito para site_id={site_id!r}, "
                         f"campo={field_name!r}: "
                         f"{previous_source}={current!r}; "
-                        f"{source_name}={value!r}."
-                    )
+                        f"{source_name}={value!r}.", diagnostic={'code': 'conflicting_field_values', 'stage': 'source_consolidation', 'field': field_name, 'source_count': 2, 'recoverable': True})
 
         inventories[source_name] = source_ids
 
@@ -687,8 +680,7 @@ def merge_generic_sources(
 
             if missing or extra:
 
-                raise GenericSourceError(
-                    "Inventarios complementares "
+                raise GenericSourceError("Inventarios complementares "
                     "incompativeis: "
                     f"{reference_name} e {source_name}. "
                     f"IDs ausentes: {len(missing)}; "
@@ -696,8 +688,7 @@ def merge_generic_sources(
                     f"Exemplos ausentes: "
                     f"{sorted(missing)[:10]}; "
                     f"exemplos adicionais: "
-                    f"{sorted(extra)[:10]}."
-                )
+                    f"{sorted(extra)[:10]}.", diagnostic={'code': 'incompatible_inventories', 'stage': 'source_consolidation', 'missing_id_count': len(missing), 'extra_id_count': len(extra), 'reference_row_count': len(reference_ids), 'source_row_count': len(source_ids), 'recoverable': True})
 
     return [
         merged[site_id]
@@ -730,6 +721,4 @@ def consolidate_generic_sources(
             for row in rows
         ]
 
-    raise GenericSourceError(
-        f"Modo de consolidacao invalido: {merge_mode}"
-    )
+    raise GenericSourceError(f"Modo de consolidacao invalido: {merge_mode}", diagnostic={'code': 'invalid_merge_mode', 'stage': 'source_consolidation', 'recoverable': True})
