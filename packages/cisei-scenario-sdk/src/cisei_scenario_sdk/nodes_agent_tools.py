@@ -169,6 +169,9 @@ class NodesAgentTools:
 
             relative = path.relative_to(root)
 
+            if ".ipynb_checkpoints" in relative.parts:
+                continue
+
             if any(
                 (root.joinpath(*relative.parts[:i]))
                 .is_symlink()

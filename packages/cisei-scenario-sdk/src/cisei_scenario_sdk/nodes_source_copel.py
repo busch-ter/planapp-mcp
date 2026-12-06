@@ -91,6 +91,8 @@ def detect_sources(data_path: Path) -> dict[str, Path]:
     """Reconhece por esquema, não por nome; exige exatamente uma fonte de cada tipo."""
     found: dict[str, Path] = {}
     for path in sorted(data_path.rglob('*')):
+        if ".ipynb_checkpoints" in path.relative_to(data_path).parts:
+            continue
         if not path.is_file() or path.suffix.lower() != '.csv':
             continue
         try:

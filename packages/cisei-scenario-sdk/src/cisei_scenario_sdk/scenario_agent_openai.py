@@ -1598,6 +1598,8 @@ Retorne JSON válido apenas, sem Markdown.
         if self.scenario_agent is not None:
             return True
 
+        from .nodes_source_copel import CopelSourceError
+
         nodes_path = self.project_path / "nodes.csv"
 
         try:
@@ -1606,7 +1608,7 @@ Retorne JSON válido apenas, sem Markdown.
                 overwrite_existing=False,
             )
 
-        except NodesValidationError as exc:
+        except (NodesValidationError, CopelSourceError) as exc:
 
             # Um nodes.csv existente e invalido nao pode
             # ser substituido automaticamente pela IA.

@@ -120,10 +120,30 @@ def validate_project(project: str | Path, *, toml_text: str | None = None) -> di
                         value = _number(row.get(k))
                         if value is None or not lo <= value <= hi:
                             errors.append(f'nodes.csv linha {rownum}: {k} inválido.')
-                    for k in ('x','y','mount_height_m'):
-                        value = _number(row.get(k))
-                        if value is None or (k == 'mount_height_m' and value < 0):
-                            errors.append(f'nodes.csv linha {rownum}: {k} inválido.')
+                    # Coordenadas projetadas sao opcionais quando
+                    # lat/lon estao disponiveis. O planejador resolve
+                    # a projecao utilizando scenario.working_crs.
+                    raw_x = (row.get('x') or '').strip()
+                    raw_y = (row.get('y') or '').strip()
+
+                    if bool(raw_x) != bool(raw_y):
+                        errors.append(
+                            f'nodes.csv linha {rownum}: '
+                            'x e y devem estar ambos preenchidos '
+                            'ou ambos vazios.'
+                        )
+
+                    for k, raw in (('x', raw_x), ('y', raw_y)):
+                        if raw and _number(raw) is None:
+                            errors.append(
+                                f'nodes.csv linha {rownum}: {k} inválido.'
+                            )
+
+                    value = _number(row.get('mount_height_m'))
+                    if value is None or value < 0:
+                        errors.append(
+                            f'nodes.csv linha {rownum}: mount_height_m inválido.'
+                        )
                     for k in ('connected','can_route'):
                         if (row.get(k) or '').strip().lower() not in ('true','false','1','0'):
                             errors.append(f'nodes.csv linha {rownum}: {k} não é booleano.')

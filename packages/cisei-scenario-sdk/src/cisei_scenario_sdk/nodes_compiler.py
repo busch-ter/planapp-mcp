@@ -128,7 +128,13 @@ class NodesCompiler:
         if not self.data_path.is_dir():
             return []
         return sorted(
-            (path for path in self.data_path.rglob("*") if path.is_file()),
+            (
+                path
+                for path in self.data_path.rglob("*")
+                if ".ipynb_checkpoints"
+                not in path.relative_to(self.data_path).parts
+                and path.is_file()
+            ),
             key=lambda path: path.as_posix().casefold(),
         )
 
