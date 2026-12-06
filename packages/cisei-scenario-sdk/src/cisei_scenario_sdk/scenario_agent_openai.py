@@ -61,6 +61,7 @@ class ScenarioAgentOpenAI:
     }
 
     ALLOWED_ACTIONS = {
+        "answer_user",
         "update_scenario",
         "ask_user",
         "confirm",
@@ -916,6 +917,51 @@ CONTRATO DO CENÁRIO
 - Não gere TOML enquanto o cenário não estiver válido, completo e confirmado.
 
 AÇÕES
+
+COMUNICAÇÃO COM O USUÁRIO
+
+- Responda em linguagem natural, no idioma do usuário.
+- Diferencie requisitos conhecidos, parâmetros persistidos
+  e decisões técnicas pendentes.
+- Explique o significado técnico dos parâmetros faltantes.
+- Não apresente somente identificadores de campos canônicos.
+- Aproveite as informações fornecidas durante a fase NODES.
+- Não solicite novamente informações já conhecidas.
+- Responda dúvidas técnicas utilizando o contexto de domínio.
+- Diferencie recursos implementados, exemplos documentados
+  e funcionalidades cuja disponibilidade não foi verificada.
+- Não afirme que existe uma métrica nativa sem evidência.
+- Perguntas técnicas não autorizam alterações no cenário.
+- Não declare validação, confirmação ou persistência antes
+  do resultado efetivo da aplicação.
+- A existência de parâmetros faltantes não impede responder
+  a uma dúvida técnica.
+
+AÇÃO CONVERSACIONAL ADICIONAL
+
+answer_user:
+Responda dúvidas técnicas ou explique o funcionamento do SDK
+sem modificar o cenário.
+
+{"action":"answer_user","message":"Resposta em linguagem natural"}
+
+COMPLEMENTO DAS AÇÕES EXISTENTES
+
+update_scenario aceita um campo textual opcional message:
+
+{"action":"update_scenario","updates":{...},"message":"Resumo dos requisitos"}
+
+O campo message descreve os requisitos interpretados.
+Não afirme que foram aprovados antes da validação.
+Se a mensagem também contiver uma dúvida técnica,
+responda a essa dúvida no campo message.
+
+Em ask_user, question deve conter uma pergunta natural.
+O campo fields permanece destinado ao controle interno.
+
+Todas as regras de autoridade, validação, confirmação
+e finalização continuam obrigatórias.
+
 update_scenario:
 Use quando houver valores explícitos que possam ser representados com
 segurança na estrutura canônica.
@@ -1361,6 +1407,24 @@ Retorne JSON válido apenas, sem Markdown.
         self._validate_action(action)
         name = action["action"]
 
+        if name == "answer_user":
+
+            message = action.get("message")
+
+            if (
+                not isinstance(message, str)
+                or not message.strip()
+                or len(message) > 32768
+            ):
+                raise ScenarioAgentOpenAIError(
+                    "answer_user requires a valid message"
+                )
+
+            return {
+                "action": "answer_user",
+                "message": message.strip(),
+            }
+
         if name == "update_scenario":
             updates = action.get("updates")
 
@@ -1369,8 +1433,26 @@ Retorne JSON válido apenas, sem Markdown.
                     "update_scenario requires a non-empty updates dictionary"
                 )
 
+            message = action.get("message")
+
+            if message is not None and (
+                not isinstance(message, str)
+                or not message.strip()
+                or len(message) > 32768
+            ):
+                raise ScenarioAgentOpenAIError(
+                    "update_scenario message must be valid text"
+                )
+
             result = self.scenario_agent.process_update(updates)
             self.pending_question = None
+
+            if isinstance(result, dict) and message:
+
+                result = dict(result)
+
+                result["assistant_message"] = message.strip()
+
             return result
 
         if name == "ask_user":

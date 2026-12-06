@@ -328,6 +328,128 @@ def response_text(response, *, status=None):
 
             return "\n".join(sections)
 
+
+        if action == "answer_user":
+
+            message = response.get("message")
+
+            if isinstance(message, str) and message.strip():
+                return message.strip()
+
+            return "O agente não retornou uma resposta textual."
+
+        if action in {
+            "update_scenario",
+            "collect_missing_fields",
+        }:
+
+            sections = []
+
+            message = response.get("assistant_message")
+
+            if isinstance(message, str) and message.strip():
+                sections.append(message.strip())
+
+            effective = (
+                status
+                if isinstance(status, dict)
+                else {}
+            )
+
+            if effective.get("nodes_ready") is False:
+
+                sections.append(
+                    "O inventário nodes.csv ainda não está pronto."
+                )
+
+                return "\n\n".join(sections)
+
+            missing = effective.get(
+                "missing",
+                response.get("missing", []),
+            )
+
+            descriptions = {
+                "scenario.working_crs":
+                    "Sistema de coordenadas de trabalho (CRS).",
+                "antennas.<at_least_one>":
+                    "Características e perfis das antenas.",
+                "interfaces.<at_least_one>":
+                    "Interfaces de rádio, frequência, potência "
+                    "e associação às antenas.",
+                "devices.<at_least_one>":
+                    "Perfis técnicos dos equipamentos e suas interfaces.",
+                "metrics.<at_least_one>":
+                    "Métrica de avaliação dos enlaces.",
+                "instances.source":
+                    "Arquivo de origem das instâncias.",
+                "instances.format":
+                    "Formato do arquivo de instâncias.",
+                "instances.profile_column":
+                    "Coluna que identifica os perfis dos equipamentos.",
+            }
+
+            if (
+                effective.get("valid") is True
+                and effective.get("complete") is True
+            ):
+
+                if effective.get("confirmed") is True:
+
+                    sections.append(
+                        "O cenário está válido, completo e confirmado."
+                    )
+
+                else:
+
+                    sections.append(
+                        "O cenário está válido e completo. "
+                        "Revise os parâmetros e confirme quando "
+                        "estiver de acordo."
+                    )
+
+            elif isinstance(missing, list) and missing:
+
+                pending = []
+
+                for field in missing:
+
+                    if not isinstance(field, str):
+                        continue
+
+                    description = descriptions.get(
+                        field,
+                        f"Definição técnica de {field}.",
+                    )
+
+                    if description not in pending:
+                        pending.append(description)
+
+                if pending:
+
+                    sections.append(
+                        "Ainda precisamos definir:\n"
+                        + "\n".join(
+                            f"- {item}" for item in pending
+                        )
+                    )
+
+            if effective.get("errors"):
+
+                sections.append(
+                    "Existem inconsistências na validação. "
+                    "Consulte os detalhes técnicos do estado do cenário."
+                )
+
+            if not sections:
+
+                sections.append(
+                    "Informações processadas. "
+                    "Consulte o estado atual do cenário."
+                )
+
+            return "\n\n".join(sections)
+
         if action == "ask_user" and response.get("question"):
             return str(response["question"])
         if action == "confirm":
