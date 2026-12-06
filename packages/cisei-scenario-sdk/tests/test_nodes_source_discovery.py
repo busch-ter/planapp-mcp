@@ -11,6 +11,10 @@ from cisei_scenario_sdk.nodes_compiler import NodesCompiler
 
 from cisei_scenario_sdk.nodes_source_copel import (
     CopelSourceError,
+    CopelInputRequiredError,
+    CopelOperationalError,
+    CopelConfigurationError,
+    CopelDataError,
     detect_sources,
     SOURCES,
 )
@@ -209,7 +213,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         agent.nodes_compiler = SimpleNamespace(
             data_path=self.data,
             prepare_output=Mock(
-                side_effect=CopelSourceError(
+                side_effect=CopelInputRequiredError(
                     "Fontes ambiguas."
                 )
             ),
@@ -231,7 +235,7 @@ class SourceDiscoveryTests(unittest.TestCase):
         )
 
         self.assertIn(
-            "CopelSourceError",
+            "CopelInputRequiredError",
             agent.nodes_preparation_error,
         )
 
