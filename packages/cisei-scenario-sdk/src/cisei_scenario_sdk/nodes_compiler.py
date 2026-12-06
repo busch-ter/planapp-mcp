@@ -375,6 +375,37 @@ class NodesCompiler:
         if not self.data_path.is_dir():
             raise NodesValidationError(f"Diretório de entrada não encontrado: {self.data_path}")
 
+        # Uma configuracao generica explicita tem
+        # precedencia sobre a descoberta automatica.
+        if (
+            self.copel_config is None
+            and self.nodes_config_path.is_file()
+        ):
+            import tomlkit
+
+            document = tomlkit.parse(
+                self.nodes_config_path.read_text(
+                    encoding="utf-8"
+                )
+            ).unwrap()
+
+            compiler_config = document.get(
+                "compiler", {}
+            )
+
+            if not isinstance(
+                compiler_config, dict
+            ):
+                raise NodesValidationError(
+                    "Secao compiler invalida."
+                )
+
+            if compiler_config.get("adapter") == "generic":
+                return self._compile_generic_sources(
+                    output_path=output_path,
+                    overwrite=overwrite,
+                )
+
         files = self.inspect_sources()
         tables: list[_TableSource] = []
         preliminary: list[SourceAssessment] = []
@@ -552,6 +583,198 @@ class NodesCompiler:
         return self._write_result(
             rows, list(chosen_combo), output_path, overwrite, "merged_by_site_id", preliminary
         )
+
+
+    def _compile_generic_sources(
+        self,
+        *,
+        output_path: str | Path | None = None,
+        overwrite: bool = False,
+    ) -> Path:
+        """Compila fontes com mapeamento declarativo explicito."""
+
+        from cisei_scenario_sdk.nodes_config_loader import (
+            load_generic_config,
+        )
+
+        from cisei_scenario_sdk.nodes_source_generic import (
+            GenericSourceError,
+            read_generic_source,
+            consolidate_generic_sources,
+            _resolve_source,
+        )
+
+        self.last_report = None
+
+        assessments: list[SourceAssessment] = []
+        selected_tables: list[_TableSource] = []
+        batches: list[
+            tuple[str, list[dict[str, Any]]]
+        ] = []
+
+        try:
+            destination = self._destination(
+                output_path
+            )
+
+            if destination != self.default_output.resolve():
+                raise NodesValidationError(
+                    "O adaptador generico deve gerar "
+                    "o nodes.csv na raiz do projeto."
+                )
+
+            self._check_output(
+                destination,
+                overwrite,
+            )
+
+            if self.data_path.is_symlink():
+                raise NodesValidationError(
+                    "O diretorio data nao pode ser "
+                    "um link simbolico."
+                )
+
+            if self.nodes_config_path.is_symlink():
+                raise NodesValidationError(
+                    "nodes_config.toml nao pode ser "
+                    "um link simbolico."
+                )
+
+            config = load_generic_config(
+                self.nodes_config_path
+            )
+
+            seen_paths: set[Path] = set()
+
+            for source in config.sources:
+
+                path = _resolve_source(
+                    self.data_path,
+                    source.file,
+                )
+
+                if path in seen_paths:
+                    raise GenericSourceError(
+                        f"Fonte repetida: {source.file}"
+                    )
+
+                seen_paths.add(path)
+
+                relative = self._relative(path)
+
+                try:
+                    rows = read_generic_source(
+                        self.data_path,
+                        source,
+                    )
+
+                except GenericSourceError as exc:
+
+                    assessments.append(
+                        SourceAssessment(
+                            relative,
+                            (),
+                            0,
+                            False,
+                            str(exc),
+                        )
+                    )
+
+                    raise
+
+                recognized = tuple(
+                    column
+                    for column in self.COLUMNS
+                    if any(
+                        column in row
+                        for row in rows
+                    )
+                )
+
+                assessments.append(
+                    SourceAssessment(
+                        relative,
+                        recognized,
+                        len(rows),
+                        True,
+                        "Fonte interpretada por "
+                        "mapeamento declarativo.",
+                    )
+                )
+
+                selected_tables.append(
+                    _TableSource(
+                        path=path,
+                        headers=recognized,
+                        rows=[],
+                    )
+                )
+
+                batches.append(
+                    (relative, rows)
+                )
+
+            records = consolidate_generic_sources(
+                batches,
+                merge_mode=config.merge_mode,
+            )
+
+            # A validacao canonica existente continua
+            # sendo a autoridade final.
+            validated = self.validate_rows(records)
+
+        except GenericSourceError as exc:
+
+            self.last_report = CompilationReport(
+                None,
+                (),
+                0,
+                "generic_invalid",
+                tuple(assessments),
+            )
+
+            raise NodesValidationError(
+                f"Adaptador generico: {exc}"
+            ) from exc
+
+        except NodesValidationError:
+
+            self.last_report = CompilationReport(
+                None,
+                (),
+                0,
+                "generic_invalid",
+                tuple(assessments),
+            )
+
+            raise
+
+        except Exception:
+
+            self.last_report = CompilationReport(
+                None,
+                (),
+                0,
+                "generic_error",
+                tuple(assessments),
+            )
+
+            raise
+
+        # A escrita utiliza o mecanismo existente.
+        return self._write_result(
+            validated,
+            selected_tables,
+            output_path,
+            overwrite,
+            (
+                "generic_join_by_site_id"
+                if config.merge_mode == "join_by_site_id"
+                else "generic_adapter"
+            ),
+            assessments,
+        )
+
 
 
     def prepare_output(self, *, overwrite_existing: bool = False) -> Path:

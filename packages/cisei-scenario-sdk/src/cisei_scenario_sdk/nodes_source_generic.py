@@ -1,0 +1,735 @@
+"""Adaptador declarativo para fontes genericas de nodes.csv."""
+
+from __future__ import annotations
+
+import csv
+import math
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from pyproj import CRS, Transformer
+
+
+class GenericSourceError(ValueError):
+    """Configuracao ou dados insuficientes/inconsistentes."""
+
+
+CANONICAL_COLUMNS = frozenset({
+    "site_id",
+    "device_profile",
+    "kind",
+    "lat",
+    "lon",
+    "x",
+    "y",
+    "mount_height_m",
+    "connected",
+    "can_route",
+    "rank",
+})
+
+
+@dataclass(frozen=True)
+class GenericSourceConfig:
+    file: str
+    encoding: str
+    delimiter: str
+
+    columns: dict[str, str]
+
+    constants: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    source_crs: str | None = None
+    decimal_separator: str = "."
+
+
+@dataclass(frozen=True)
+class GenericConfig:
+    sources: tuple[GenericSourceConfig, ...]
+    merge_mode: str = "concat"
+
+
+def _validate_config(
+    config: GenericSourceConfig,
+) -> None:
+
+    if not config.file:
+        raise GenericSourceError(
+            "Arquivo de origem nao informado."
+        )
+
+    if not config.encoding:
+        raise GenericSourceError(
+            "Encoding nao informado."
+        )
+
+    if config.delimiter not in (
+        ",", ";", "\t", "|"
+    ):
+        raise GenericSourceError(
+            "Delimitador nao suportado."
+        )
+
+    if config.decimal_separator not in (
+        ".", ","
+    ):
+        raise GenericSourceError(
+            "Separador decimal invalido."
+        )
+
+    mapped = set(config.columns)
+    constants = set(config.constants)
+
+    unknown = (
+        mapped | constants
+    ) - CANONICAL_COLUMNS
+
+    if unknown:
+        raise GenericSourceError(
+            f"Campos desconhecidos: {sorted(unknown)}"
+        )
+
+    overlap = mapped & constants
+
+    if overlap:
+        raise GenericSourceError(
+            f"Campos mapeados e constantes: "
+            f"{sorted(overlap)}"
+        )
+
+    for target, source in config.columns.items():
+
+        if not isinstance(source, str) or not source.strip():
+            raise GenericSourceError(
+                f"Mapeamento invalido: {target}"
+            )
+
+    for target, value in config.constants.items():
+
+        if not isinstance(
+            value, (str, int, float, bool)
+        ):
+            raise GenericSourceError(
+                f"Constante invalida: {target}"
+            )
+
+    if "site_id" not in mapped:
+        raise GenericSourceError(
+            "site_id deve ser associado "
+            "a uma coluna da fonte."
+        )
+
+    available = mapped | constants
+
+    if config.source_crs:
+
+        if not {"x", "y"} <= available:
+            raise GenericSourceError(
+                "source_crs exige x e y."
+            )
+
+        if {"lat", "lon"} & available:
+            raise GenericSourceError(
+                "Coordenadas geograficas e "
+                "transformacao CRS ambiguas."
+            )
+
+
+def _resolve_source(
+    data_path: Path,
+    filename: str,
+) -> Path:
+
+    root = data_path.resolve()
+    relative = Path(filename)
+
+    if relative.is_absolute():
+        raise GenericSourceError(
+            "Caminho absoluto nao permitido."
+        )
+
+    if ".." in relative.parts:
+        raise GenericSourceError(
+            "Caminho externo nao permitido."
+        )
+
+    candidate = root
+
+    for part in relative.parts:
+        candidate = candidate / part
+
+        if candidate.is_symlink():
+            raise GenericSourceError(
+                f"Link simbolico nao permitido: "
+                f"{filename}"
+            )
+
+    path = candidate.resolve()
+
+    if not path.is_relative_to(root):
+        raise GenericSourceError(
+            "Fonte fora do diretorio data."
+        )
+
+    if not path.is_file():
+        raise FileNotFoundError(path)
+
+    if path.suffix.lower() not in (
+        ".csv", ".tsv", ".txt"
+    ):
+        raise GenericSourceError(
+            f"Formato nao suportado: {path.suffix}"
+        )
+
+    return path
+
+
+def _number(
+    value: Any,
+    field_name: str,
+    decimal_separator: str,
+) -> float:
+
+    if isinstance(value, bool):
+        raise GenericSourceError(
+            f"Valor numerico invalido: {field_name}"
+        )
+
+    text = str(value).strip()
+
+    if decimal_separator == ",":
+        text = text.replace(",", ".")
+
+    try:
+        result = float(text)
+    except (ValueError, TypeError) as exc:
+        raise GenericSourceError(
+            f"Valor numerico invalido em "
+            f"{field_name}: {value!r}"
+        ) from exc
+
+    if not math.isfinite(result):
+
+        if field_name == "rank" and result == math.inf:
+            return result
+
+        raise GenericSourceError(
+            f"Valor nao finito: {field_name}"
+        )
+
+    return result
+
+
+def _build_transformer(
+    config: GenericSourceConfig,
+) -> Transformer | None:
+
+    if config.source_crs is None:
+        return None
+
+    try:
+        source = CRS.from_user_input(
+            config.source_crs
+        )
+
+        if not source.is_projected:
+            raise GenericSourceError(
+                "source_crs deve ser projetado."
+            )
+
+        return Transformer.from_crs(
+            source,
+            CRS.from_epsg(4326),
+            always_xy=True,
+        )
+
+    except GenericSourceError:
+        raise
+
+    except Exception as exc:
+        raise GenericSourceError(
+            f"CRS invalido: {config.source_crs}"
+        ) from exc
+
+
+def _normalize_row(
+    row: dict[str, Any],
+    config: GenericSourceConfig,
+    transformer: Transformer | None,
+) -> dict[str, Any]:
+
+    result = {
+        key: value.strip()
+        if isinstance(value, str)
+        else value
+
+        for key, value in row.items()
+    }
+
+    for key in (
+        "lat",
+        "lon",
+        "x",
+        "y",
+        "mount_height_m",
+        "rank",
+    ):
+
+        if key not in result:
+            continue
+
+        if result[key] in ("", None):
+            continue
+
+        result[key] = _number(
+            result[key],
+            key,
+            config.decimal_separator,
+        )
+
+    if transformer is not None:
+
+        if result.get("x") in ("", None):
+            raise GenericSourceError(
+                "Coordenada x ausente."
+            )
+
+        if result.get("y") in ("", None):
+            raise GenericSourceError(
+                "Coordenada y ausente."
+            )
+
+        lon, lat = transformer.transform(
+            result["x"],
+            result["y"],
+            errcheck=True,
+        )
+
+        result["lat"] = _number(
+            lat, "lat", "."
+        )
+
+        result["lon"] = _number(
+            lon, "lon", "."
+        )
+
+    return result
+
+
+def read_generic_source(
+    data_path: Path,
+    config: GenericSourceConfig,
+) -> list[dict[str, Any]]:
+    """Le uma fonte sem modificar o arquivo original."""
+
+    _validate_config(config)
+
+    path = _resolve_source(
+        data_path,
+        config.file,
+    )
+
+    transformer = _build_transformer(config)
+
+    rows: list[dict[str, Any]] = []
+
+    with path.open(
+        "r",
+        encoding=config.encoding,
+        newline="",
+    ) as stream:
+
+        reader = csv.DictReader(
+            stream,
+            delimiter=config.delimiter,
+            strict=True,
+        )
+
+        headers = reader.fieldnames or []
+
+        if not headers:
+            raise GenericSourceError(
+                f"Fonte sem cabecalho: {config.file}"
+            )
+
+        if any(not h.strip() for h in headers):
+            raise GenericSourceError(
+                f"Cabecalho vazio: {config.file}"
+            )
+
+        if len(headers) != len(set(headers)):
+            raise GenericSourceError(
+                f"Cabecalhos duplicados: {config.file}"
+            )
+
+        missing = (
+            set(config.columns.values())
+            - set(headers)
+        )
+
+        if missing:
+            raise GenericSourceError(
+                f"Colunas ausentes em {config.file}: "
+                f"{sorted(missing)}"
+            )
+
+        for original in reader:
+
+            line = reader.line_num
+
+            if (
+                None in original
+                or any(
+                    value is None
+                    for value in original.values()
+                )
+            ):
+                raise GenericSourceError(
+                    f"{config.file}:{line}: "
+                    "quantidade incorreta de campos."
+                )
+
+            row = {
+                target: original[source]
+                for target, source
+                in config.columns.items()
+            }
+
+            row.update(config.constants)
+
+            try:
+                row = _normalize_row(
+                    row,
+                    config,
+                    transformer,
+                )
+
+            except Exception as exc:
+                raise GenericSourceError(
+                    f"{config.file}:{line}: {exc}"
+                ) from exc
+
+            if not row.get("site_id"):
+                raise GenericSourceError(
+                    f"{config.file}:{line}: "
+                    "site_id ausente."
+                )
+
+            rows.append(row)
+
+    if not rows:
+        raise GenericSourceError(
+            f"Fonte sem registros: {config.file}"
+        )
+
+    return rows
+
+
+def read_generic_sources(
+    data_path: Path,
+    config: GenericConfig,
+) -> list[dict[str, Any]]:
+    """Le e consolida fontes conforme configuracao explicita."""
+
+    if not config.sources:
+        raise GenericSourceError(
+            "Nenhuma fonte configurada."
+        )
+
+    if config.merge_mode not in (
+        "concat",
+        "join_by_site_id",
+    ):
+        raise GenericSourceError(
+            f"Modo de consolidacao invalido: "
+            f"{config.merge_mode}"
+        )
+
+    batches = []
+    seen: set[Path] = set()
+
+    for source in config.sources:
+
+        path = _resolve_source(
+            data_path,
+            source.file,
+        )
+
+        if path in seen:
+            raise GenericSourceError(
+                f"Fonte repetida: {source.file}"
+            )
+
+        seen.add(path)
+
+        rows = read_generic_source(
+            data_path,
+            source,
+        )
+
+        batches.append(
+            (source.file, rows)
+        )
+
+    return consolidate_generic_sources(
+        batches,
+        merge_mode=config.merge_mode,
+    )
+
+
+# ============================================================
+# Juncao deterministica de fontes complementares
+# ============================================================
+
+def _is_missing(value: Any) -> bool:
+    """Identifica ausencia de valor sem descartar zero ou False."""
+
+    return (
+        value is None
+        or (
+            isinstance(value, str)
+            and not value.strip()
+        )
+    )
+
+
+def _comparable_value(
+    field_name: str,
+    value: Any,
+) -> Any:
+    """Normaliza valores exclusivamente para detectar conflitos."""
+
+    if _is_missing(value):
+        return None
+
+    if field_name in (
+        "lat",
+        "lon",
+        "x",
+        "y",
+        "mount_height_m",
+        "rank",
+    ):
+        return _number(
+            value,
+            field_name,
+            ".",
+        )
+
+    if field_name in (
+        "connected",
+        "can_route",
+    ):
+
+        if isinstance(value, bool):
+            return value
+
+        text = str(value).strip().lower()
+
+        if text == "true":
+            return True
+
+        if text == "false":
+            return False
+
+        raise GenericSourceError(
+            f"Valor booleano invalido em "
+            f"{field_name}: {value!r}"
+        )
+
+    return str(value).strip()
+
+
+def merge_generic_sources(
+    sources: list[
+        tuple[str, list[dict[str, Any]]]
+    ],
+    *,
+    require_same_ids: bool = True,
+) -> list[dict[str, Any]]:
+    """Consolida fontes exclusivamente pela chave site_id.
+
+    Rejeita chaves duplicadas dentro da mesma fonte.
+
+    Valores ausentes podem ser complementados por outras
+    fontes. Valores presentes e divergentes geram erro.
+
+    Por padrao, todas as fontes complementares devem
+    representar o mesmo conjunto de identificadores.
+
+    Nao modifica as fontes nem escreve nodes.csv.
+    """
+
+    if not sources:
+        raise GenericSourceError(
+            "Nenhuma fonte para consolidacao."
+        )
+
+    merged: dict[str, dict[str, Any]] = {}
+
+    provenance: dict[
+        tuple[str, str], str
+    ] = {}
+
+    inventories: dict[str, set[str]] = {}
+
+    for source_name, rows in sources:
+
+        if source_name in inventories:
+            raise GenericSourceError(
+                f"Fonte repetida: {source_name}"
+            )
+
+        if not rows:
+            raise GenericSourceError(
+                f"Fonte vazia: {source_name}"
+            )
+
+        source_ids: set[str] = set()
+
+        for row in rows:
+
+            raw_id = row.get("site_id")
+
+            if _is_missing(raw_id):
+                raise GenericSourceError(
+                    f"{source_name}: site_id ausente."
+                )
+
+            site_id = str(raw_id).strip()
+
+            if site_id in source_ids:
+                raise GenericSourceError(
+                    f"{source_name}: site_id duplicado: "
+                    f"{site_id}"
+                )
+
+            source_ids.add(site_id)
+
+            unknown = (
+                set(row) - CANONICAL_COLUMNS
+            )
+
+            if unknown:
+                raise GenericSourceError(
+                    f"{source_name}: campos desconhecidos: "
+                    f"{sorted(unknown)}"
+                )
+
+            destination = merged.setdefault(
+                site_id,
+                {"site_id": site_id},
+            )
+
+            for field_name, value in row.items():
+
+                if field_name == "site_id":
+                    continue
+
+                if _is_missing(value):
+                    continue
+
+                comparable = _comparable_value(
+                    field_name,
+                    value,
+                )
+
+                current = destination.get(
+                    field_name
+                )
+
+                if _is_missing(current):
+
+                    destination[field_name] = value
+
+                    provenance[
+                        (site_id, field_name)
+                    ] = source_name
+
+                    continue
+
+                previous = _comparable_value(
+                    field_name,
+                    current,
+                )
+
+                if previous != comparable:
+
+                    previous_source = provenance[
+                        (site_id, field_name)
+                    ]
+
+                    raise GenericSourceError(
+                        f"Conflito para site_id={site_id!r}, "
+                        f"campo={field_name!r}: "
+                        f"{previous_source}={current!r}; "
+                        f"{source_name}={value!r}."
+                    )
+
+        inventories[source_name] = source_ids
+
+    if require_same_ids:
+
+        reference_name, reference_ids = next(
+            iter(inventories.items())
+        )
+
+        for source_name, source_ids in (
+            inventories.items()
+        ):
+
+            missing = reference_ids - source_ids
+            extra = source_ids - reference_ids
+
+            if missing or extra:
+
+                raise GenericSourceError(
+                    "Inventarios complementares "
+                    "incompativeis: "
+                    f"{reference_name} e {source_name}. "
+                    f"IDs ausentes: {len(missing)}; "
+                    f"IDs adicionais: {len(extra)}. "
+                    f"Exemplos ausentes: "
+                    f"{sorted(missing)[:10]}; "
+                    f"exemplos adicionais: "
+                    f"{sorted(extra)[:10]}."
+                )
+
+    return [
+        merged[site_id]
+        for site_id in sorted(merged)
+    ]
+
+
+
+def consolidate_generic_sources(
+    sources: list[
+        tuple[str, list[dict[str, Any]]]
+    ],
+    *,
+    merge_mode: str,
+) -> list[dict[str, Any]]:
+    """Aplica exclusivamente o modo declarado de consolidacao."""
+
+    if merge_mode == "join_by_site_id":
+
+        return merge_generic_sources(
+            sources,
+            require_same_ids=True,
+        )
+
+    if merge_mode == "concat":
+
+        return [
+            row
+            for _, rows in sources
+            for row in rows
+        ]
+
+    raise GenericSourceError(
+        f"Modo de consolidacao invalido: {merge_mode}"
+    )

@@ -260,4 +260,332 @@ class ScenarioProjectEvidence:
         }
 
 
+    @staticmethod
+    def nodes_tool_definitions() -> list[dict]:
+        """Contratos declarativos das ferramentas de investigacao."""
+
+        def string(description):
+            return {
+                "type": "string",
+                "description": description,
+            }
+
+        def encoding():
+            return {
+                "type": "string",
+                "enum": [
+                    "utf-8",
+                    "utf-8-sig",
+                    "cp1252",
+                    "latin-1",
+                ],
+            }
+
+        def delimiter():
+            return {
+                "type": "string",
+                "enum": [",", ";", "\\t", "|"],
+            }
+
+        def source_properties():
+            return {
+                "filename": string(
+                    "Caminho relativo ao diretorio data."
+                ),
+                "encoding": encoding(),
+                "delimiter": delimiter(),
+            }
+
+        def definition(
+            name,
+            description,
+            properties,
+            required,
+        ):
+            return {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": False,
+                },
+            }
+
+        return [
+            definition(
+                "list_sources",
+                "Lista os arquivos disponiveis em data.",
+                {},
+                [],
+            ),
+            definition(
+                "inspect_source",
+                "Identifica colunas, formato e quantidade "
+                "de registros de uma fonte.",
+                source_properties(),
+                ["filename"],
+            ),
+            definition(
+                "sample_rows",
+                "Retorna uma amostra limitada de "
+                "colunas explicitamente selecionadas.",
+                {
+                    **source_properties(),
+                    "columns": {
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                        },
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "uniqueItems": True,
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                    },
+                },
+                ["filename", "columns"],
+            ),
+            definition(
+                "profile_column",
+                "Analisa lacunas, unicidade e "
+                "frequencias de uma coluna.",
+                {
+                    **source_properties(),
+                    "column": string(
+                        "Nome exato da coluna."
+                    ),
+                },
+                ["filename", "column"],
+            ),
+            definition(
+                "inspect_relationship",
+                "Compara chaves de duas fontes, "
+                "verificando cardinalidade e cobertura.",
+                {
+                    "left_file": string(
+                        "Primeira fonte."
+                    ),
+                    "left_column": string(
+                        "Chave da primeira fonte."
+                    ),
+                    "right_file": string(
+                        "Segunda fonte."
+                    ),
+                    "right_column": string(
+                        "Chave da segunda fonte."
+                    ),
+                    "left_encoding": encoding(),
+                    "left_delimiter": delimiter(),
+                    "right_encoding": encoding(),
+                    "right_delimiter": delimiter(),
+                },
+                [
+                    "left_file",
+                    "left_column",
+                    "right_file",
+                    "right_column",
+                ],
+            ),
+        ]
+
+    @staticmethod
+    def execute_nodes_tool(
+        project_path,
+        name: str,
+        arguments: dict,
+        *,
+        allow_raw_values: bool = False,
+    ) -> dict:
+        """Executa somente ferramentas autorizadas de leitura.
+
+        Valores originais de registros nao sao liberados
+        por padrao. A autorizacao deve vir da aplicacao,
+        nunca dos argumentos produzidos pela LLM.
+        """
+
+        import json
+
+        from cisei_scenario_sdk.nodes_agent_tools import (
+            NodesAgentTools,
+            NodesAgentToolsError,
+        )
+
+        if not isinstance(name, str):
+            raise NodesAgentToolsError(
+                "Nome de ferramenta invalido."
+            )
+
+        if not isinstance(arguments, dict):
+            raise NodesAgentToolsError(
+                "Argumentos devem ser um objeto."
+            )
+
+        definitions = {
+            item["name"]: item["parameters"]
+            for item in (
+                ScenarioProjectEvidence
+                .nodes_tool_definitions()
+            )
+        }
+
+        if name not in definitions:
+            raise NodesAgentToolsError(
+                f"Ferramenta nao autorizada: {name}"
+            )
+
+        schema = definitions[name]
+
+        properties = schema["properties"]
+
+        unknown = (
+            set(arguments) - set(properties)
+        )
+
+        missing = (
+            set(schema["required"])
+            - set(arguments)
+        )
+
+        if unknown or missing:
+            raise NodesAgentToolsError(
+                f"Argumentos invalidos. "
+                f"Desconhecidos: {sorted(unknown)}; "
+                f"ausentes: {sorted(missing)}."
+            )
+
+        for key, value in arguments.items():
+
+            rule = properties[key]
+            expected = rule["type"]
+
+            if expected == "string":
+
+                if (
+                    not isinstance(value, str)
+                    or not value
+                    or len(value) > 1024
+                ):
+                    raise NodesAgentToolsError(
+                        f"Argumento invalido: {key}"
+                    )
+
+                if (
+                    "enum" in rule
+                    and value not in rule["enum"]
+                ):
+                    raise NodesAgentToolsError(
+                        f"Valor nao permitido: {key}"
+                    )
+
+            elif expected == "integer":
+
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or not (
+                        rule["minimum"]
+                        <= value
+                        <= rule["maximum"]
+                    )
+                ):
+                    raise NodesAgentToolsError(
+                        f"Argumento invalido: {key}"
+                    )
+
+            elif expected == "array":
+
+                if (
+                    not isinstance(value, list)
+                    or not (
+                        rule["minItems"]
+                        <= len(value)
+                        <= rule["maxItems"]
+                    )
+                    or not all(
+                        isinstance(item, str)
+                        and item
+                        and len(item) <= 1024
+                        for item in value
+                    )
+                    or len(value) != len(set(value))
+                ):
+                    raise NodesAgentToolsError(
+                        f"Argumento invalido: {key}"
+                    )
+
+            else:
+
+                raise NodesAgentToolsError(
+                    f"Tipo nao autorizado: {expected}"
+                )
+
+        tools = NodesAgentTools(project_path)
+
+        handlers = {
+            "list_sources": tools.list_sources,
+            "inspect_source": tools.inspect_source,
+            "sample_rows": tools.sample_rows,
+            "profile_column": tools.profile_column,
+            "inspect_relationship": (
+                tools.inspect_relationship
+            ),
+        }
+
+        if (
+            name == "sample_rows"
+            and allow_raw_values is not True
+        ):
+            raise NodesAgentToolsError(
+                "Amostras de registros exigem "
+                "autorizacao da aplicacao."
+            )
+
+        result = handlers[name](**arguments)
+
+        if allow_raw_values is not True:
+
+            # Preserva estatisticas, sem retornar
+            # valores individuais dos registros.
+
+            for key in (
+                "frequent_values",
+                "left_only_examples",
+                "right_only_examples",
+                "samples",
+            ):
+                result.pop(key, None)
+
+        response = {
+            "tool": name,
+            "raw_values_allowed": (
+                allow_raw_values is True
+            ),
+            "evidence": result,
+        }
+
+        # Limite explicito para o contexto da LLM.
+        # Nunca trunca silenciosamente uma evidencia.
+
+        serialized = json.dumps(
+            response,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+
+        if len(serialized.encode("utf-8")) > 65536:
+
+            raise NodesAgentToolsError(
+                "Resultado excede o limite de 64 KiB. "
+                "Solicite uma investigacao mais restrita."
+            )
+
+        return response
+
+
+
 __all__ = ["ScenarioProjectEvidence", "ProjectEvidenceError"]

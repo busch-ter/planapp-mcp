@@ -6,44 +6,328 @@ DOMAIN_CONTEXT_SECTIONS = ("scenario_format", "assistant_workflow", "design_gaps
 INSTANCE_BINDING = {"source": "nodes.csv", "format": "csv", "profile_column": "device_profile"}
 
 
+def synchronize_agent_state(state):
+    """Sincroniza a interface sem reinicializar o agente."""
+
+    state.nodes_ready = False
+
+    if state.agent is None:
+
+        state.conversation_session = None
+        state.validated_rows = []
+
+        return False
+
+    agent = state.agent
+
+    state.compiler = agent.nodes_compiler
+
+    if agent.phase == agent.PHASE_NODES:
+
+        state.conversation_session = None
+        state.validated_rows = []
+
+        report = state.compiler.last_report
+
+        state.preparation_report = (
+            report.as_dict()
+            if report is not None
+            else None
+        )
+
+        return False
+
+    if agent.phase != agent.PHASE_SCENARIO:
+
+        raise RuntimeError(
+            f"Fase desconhecida: {agent.phase}"
+        )
+
+    if agent.scenario_agent is None:
+
+        raise RuntimeError(
+            "ScenarioAgent ainda indisponivel."
+        )
+
+    state.nodes_path = (
+        state.project_root / "nodes.csv"
+    )
+
+    rows = state.compiler.read_csv(
+        state.nodes_path
+    )
+
+    session = (
+        agent.scenario_agent
+        .conversation.session
+    )
+
+    current = session.builder.spec.get(
+        "instances", {}
+    )
+
+    # Aplica o binding somente quando necessario.
+    # Evita invalidar confirmacoes a cada mensagem.
+
+    if any(
+        current.get(key) != expected
+        for key, expected
+        in INSTANCE_BINDING.items()
+    ):
+
+        if state.conversation_session is session:
+
+            raise RuntimeError(
+                "Binding de instances alterado "
+                "durante a conversa."
+            )
+
+        if callable(
+            getattr(session, "update", None)
+        ):
+
+            session.update({
+                "instances": INSTANCE_BINDING
+            })
+
+        else:
+
+            session.builder.update({
+                "instances": INSTANCE_BINDING
+            })
+
+    current = session.builder.spec.get(
+        "instances", {}
+    )
+
+    for key, expected in INSTANCE_BINDING.items():
+
+        if current.get(key) != expected:
+
+            raise RuntimeError(
+                f"instances.{key} deveria ser "
+                f"{expected!r}"
+            )
+
+    state.validated_rows = rows
+
+    state.conversation_session = session
+
+    report = state.compiler.last_report
+
+    state.preparation_report = (
+        report.as_dict()
+        if report is not None
+        else None
+    )
+
+    state.nodes_ready = True
+
+    return True
+
+
 def initialize_agent(state):
-    if not state.nodes_ready or not state.nodes_path.is_file():
-        raise RuntimeError("Prepare e valide nodes.csv antes de inicializar o agente.")
-    state.validated_rows = state.compiler.read_csv(state.nodes_path)
+
+    if state.agent is not None:
+
+        synchronize_agent_state(state)
+
+        return state.agent
+
     provider = CISEIPluginDomainContextProvider()
+
     agent = create_scenario_agent_openai(
         state.project_root,
         domain_context_provider=provider,
     )
-    session = agent.scenario_agent.conversation.session
-    if callable(getattr(session, "update", None)):
-        session.update({"instances": INSTANCE_BINDING})
+
+    state.agent = agent
+
+    try:
+
+        synchronize_agent_state(state)
+
+    except Exception:
+
+        state.agent = None
+        state.conversation_session = None
+        state.nodes_ready = False
+        state.validated_rows = []
+
+        raise
+
+    if state.nodes_ready:
+
+        print(
+            "ScenarioAgentOpenAI inicializado "
+            "na fase SCENARIO."
+        )
+
+        print(
+            "Nos validados:",
+            len(state.validated_rows),
+        )
+
     else:
-        session.builder.update({"instances": INSTANCE_BINDING})
-    current = session.builder.spec.get("instances", {})
-    for key, expected in INSTANCE_BINDING.items():
-        if current.get(key) != expected:
-            raise RuntimeError(f"instances.{key} deveria ser {expected!r}")
-    state.agent, state.conversation_session = agent, session
-    print("ScenarioAgentOpenAI inicializado após validar", len(state.validated_rows), "nós.")
-    print("Contexto do plugin:", ", ".join(agent.domain_context_sections))
+
+        print(
+            "ScenarioAgentOpenAI inicializado "
+            "na fase NODES."
+        )
+
+        print(
+            "A preparacao deterministica nao "
+            "produziu um nodes.csv valido."
+        )
+
+        print(
+            "Utilize o campo de mensagens para "
+            "investigar as fontes e complementar "
+            "as informacoes necessarias."
+        )
+
+    print(
+        "Contexto do plugin:",
+        ", ".join(agent.domain_context_sections),
+    )
+
     return agent
 
 
 def conversation_state(state):
+
     if state.agent is None:
-        raise RuntimeError("Agente ainda não inicializado.")
-    return state.agent.scenario_agent.conversation_state()
+
+        raise RuntimeError(
+            "Agente ainda nao inicializado."
+        )
+
+    result = dict(
+        state.agent.scenario_state
+    )
+
+    result["phase"] = state.agent.phase
+
+    result["nodes_ready"] = (
+        state.nodes_ready
+    )
+
+    result["validated_nodes"] = len(
+        state.validated_rows
+    )
+
+    if state.agent.phase == state.agent.PHASE_NODES:
+
+        result["mapping_pending"] = (
+            state.agent.pending_nodes_mapping
+            is not None
+        )
+
+    return result
 
 
 def chat(state, message):
+
     message = str(message).strip()
-    return state.agent.chat(message) if message else None
+
+    if not message:
+
+        return None
+
+    if state.agent is None:
+
+        raise RuntimeError(
+            "Inicialize o agente antes de enviar "
+            "mensagens."
+        )
+
+    # Se o CSV foi preparado externamente, ativa
+    # a sessao antes de processar a mensagem.
+
+    if state.agent.phase == state.agent.PHASE_NODES:
+
+        state.agent._prepare_nodes_and_activate_scenario()
+
+    synchronize_agent_state(state)
+
+    try:
+
+        return state.agent.chat(message)
+
+    finally:
+
+        synchronize_agent_state(state)
+
+
+def require_scenario_ready(state):
+    """Protecao obrigatoria das acoes de cenario."""
+
+    if not synchronize_agent_state(state):
+
+        raise RuntimeError(
+            "Construa e valide nodes.csv antes "
+            "de confirmar ou gerar scenario.toml."
+        )
+
+    return state.conversation_session
 
 
 def response_text(response):
     if isinstance(response, dict):
         action = response.get("action")
+
+        if action == "propose_nodes_mapping":
+
+            sections = [
+                "PROPOSTA DE MAPEAMENTO DO nodes.csv",
+                "",
+                str(response.get("explanation", "")),
+                "",
+                "MAPEAMENTO DECLARATIVO",
+                json.dumps(
+                    response.get("mapping", {}),
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "",
+                "RESULTADO DA COMPILACAO EXPERIMENTAL",
+                json.dumps(
+                    response.get("preview", {}),
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "",
+                "Nenhum arquivo definitivo foi criado.",
+                "",
+                str(response.get("question", "")),
+            ]
+
+            return "\n".join(sections)
+
+        if action == "nodes_ready":
+
+            sections = [
+                "nodes.csv CONSTRUIDO E VALIDADO",
+                "",
+                f"Arquivo: {response.get('nodes_path')}",
+                f"Configuracao: {response.get('config_path')}",
+                "",
+                json.dumps(
+                    response.get("preview", {}),
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "",
+                "Fase atual: SCENARIO",
+                "",
+                str(response.get("question", "")),
+            ]
+
+            return "\n".join(sections)
+
         if action == "ask_user" and response.get("question"):
             return str(response["question"])
         messages = {"update_scenario": "Informações recebidas e encaminhadas para validação. Consulte o estado atual do cenário abaixo.",
