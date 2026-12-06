@@ -282,7 +282,7 @@ class ScenarioBuilderApp:
                     message,
                 )
 
-                answer = response_text(result)
+                answer = response_text(result, status=conversation_state(self.state))
             except Exception as exc:
                 answer = f"ERRO: {type(exc).__name__}: {exc}"
             print(answer)
@@ -305,7 +305,7 @@ class ScenarioBuilderApp:
                 )
 
                 result = confirm(self.state)
-                answer = response_text(result)
+                answer = response_text(result, status=conversation_state(self.state))
                 print(answer)
                 self._history("Confirmo o cenário.", answer)
                 self._show_state()

@@ -272,7 +272,7 @@ def require_scenario_ready(state):
     return state.conversation_session
 
 
-def response_text(response):
+def response_text(response, *, status=None):
     if isinstance(response, dict):
         action = response.get("action")
 
@@ -330,8 +330,47 @@ def response_text(response):
 
         if action == "ask_user" and response.get("question"):
             return str(response["question"])
+        if action == "confirm":
+
+            if not isinstance(status, dict):
+                return (
+                    "Confirmação solicitada, mas o estado "
+                    "efetivo da sessão não foi verificado."
+                )
+
+            if status.get("nodes_ready") is False:
+                return (
+                    "Confirmação bloqueada: "
+                    "nodes.csv ainda não está pronto."
+                )
+
+            if status.get("valid") is not True:
+                return (
+                    "Cenário não confirmado: "
+                    "a validação não foi aprovada. "
+                    "Consulte o estado atual do cenário."
+                )
+
+            if status.get("complete") is not True:
+                return (
+                    "Cenário não confirmado: "
+                    "existem parâmetros pendentes. "
+                    "Consulte o estado atual do cenário."
+                )
+
+            if status.get("confirmed") is not True:
+                return (
+                    "Cenário não confirmado. "
+                    "A solicitação foi processada, "
+                    "mas a sessão permanece sem confirmação."
+                )
+
+            return (
+                "Cenário confirmado com sucesso. "
+                "A sessão está válida, completa e confirmada."
+            )
+
         messages = {"update_scenario": "Informações recebidas e encaminhadas para validação. Consulte o estado atual do cenário abaixo.",
-                    "confirm": "Confirmação processada. Consulte o estado do cenário abaixo.",
                     "finalize": "Finalização processada. Verifique scenario.toml."}
         if action in messages:
             return messages[action]

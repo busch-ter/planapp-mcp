@@ -9,12 +9,37 @@ from .offline_validation import validate_project
 
 def confirm(state):
     status = conversation_state(state)
-    if not (status.get("valid") and status.get("complete")):
-        raise RuntimeError("Cenário inválido ou incompleto.")
+
+    if status.get("nodes_ready") is False:
+        raise RuntimeError("nodes.csv ainda não está pronto.")
+
+    if status.get("valid") is not True:
+        raise RuntimeError("Cenário inválido.")
+
+    if status.get("complete") is not True:
+        raise RuntimeError("Cenário incompleto.")
     diagnostic = validate_profiles(state)
     if diagnostic["profiles_without_device_definition"]:
         print("AVISO: perfis divergentes:", diagnostic["profiles_without_device_definition"])
-    return chat(state, "Confirmo o cenário.")
+    result = chat(state, "Confirmo o cenário.")
+
+    # A resposta do agente nao substitui o estado da sessao.
+    status = conversation_state(state)
+
+    if (
+        isinstance(result, dict)
+        and result.get("action") == "confirm"
+        and (
+            status.get("valid") is not True
+            or status.get("complete") is not True
+            or status.get("confirmed") is not True
+            or status.get("nodes_ready") is False
+        )
+    ):
+        result = dict(result)
+        result["confirmation_succeeded"] = False
+
+    return result
 
 
 def generate(state, *, overwrite=False, base_url, workspace):
