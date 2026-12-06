@@ -81,3 +81,48 @@ def generate(state, *, overwrite=False, base_url, workspace):
         tmp.unlink(missing_ok=True)
     print("scenario.toml salvo:", state.scenario_path)
     return text
+
+
+def validate_current(state):
+    """Verifica o cenario em memoria sem confirmar ou gerar TOML."""
+
+    status = conversation_state(state)
+
+    if status.get("nodes_ready") is not True:
+        raise RuntimeError(
+            "Construa e valide nodes.csv antes de validar o cenário."
+        )
+
+    if status.get("phase") != "SCENARIO":
+        raise RuntimeError(
+            "O agente ainda não está na fase SCENARIO."
+        )
+
+    rows = state.compiler.read_csv(state.nodes_path)
+
+    diagnostic = validate_profiles(state)
+
+    missing_profiles = diagnostic[
+        "profiles_without_device_definition"
+    ]
+
+    approved = (
+        status.get("valid") is True
+        and status.get("complete") is True
+        and not missing_profiles
+        and not status.get("errors")
+        and not status.get("missing")
+    )
+
+    return {
+        "action": "validate_current",
+        "validation_ok": approved,
+        "valid": status.get("valid") is True,
+        "complete": status.get("complete") is True,
+        "confirmed": status.get("confirmed") is True,
+        "validated_nodes": len(rows),
+        "missing": status.get("missing", []),
+        "errors": status.get("errors", []),
+        "warnings": status.get("warnings", []),
+        "profiles_without_device_definition": missing_profiles,
+    }

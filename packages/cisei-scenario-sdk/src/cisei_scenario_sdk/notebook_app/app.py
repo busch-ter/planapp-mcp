@@ -13,6 +13,7 @@ from .agent import (
     require_scenario_ready,
 )
 from .workflow import confirm, generate
+from .workflow import validate_current
 from .validation import validate_existing, validate_profiles
 
 
@@ -29,7 +30,7 @@ class ScenarioBuilderApp:
         self.nodes_output = widgets.Output(layout=widgets.Layout(border="1px solid #ccc", padding="10px"))
         self.prepare_button = widgets.Button(description="Preparar nodes.csv", button_style="success")
         self.upload_button = widgets.Button(description="Salvar uploads em data/ e preparar", button_style="primary")
-        self.init_button = widgets.Button(description="INICIALIZAR AGENTE", button_style="info")
+        self.init_button = widgets.Button(description="INICIAR AGENTE", button_style="info")
         self.init_output = widgets.Output()
 
         self.phase_indicator = widgets.HTML(
@@ -42,6 +43,11 @@ class ScenarioBuilderApp:
         self.reply_output = widgets.Output(layout=widgets.Layout(border="1px solid #8aa4c8", padding="10px", min_height="70px"))
         self.history_output = widgets.Output(layout=widgets.Layout(border="1px solid #ccc", padding="10px", max_height="500px", overflow="auto"))
         self.state_output = widgets.Output(layout=widgets.Layout(border="1px solid #ccc", padding="10px", max_height="350px", overflow="auto"))
+        self.validate_button = widgets.Button(
+            description="VALIDAR CENÁRIO",
+            button_style="info",
+        )
+
         self.confirm_button = widgets.Button(description="CONFIRMAR CENÁRIO", button_style="warning")
         self.generate_button = widgets.Button(description="GERAR scenario.toml", button_style="success")
         self.replace_toml = widgets.Checkbox(value=False, description="Permitir substituir scenario.toml existente", indent=False)
@@ -54,6 +60,10 @@ class ScenarioBuilderApp:
         self.init_button.on_click(self._initialize)
         self.send_button.on_click(self._send)
         self.clear_button.on_click(self._clear)
+        self.validate_button.on_click(
+            self._validate_current
+        )
+
         self.confirm_button.on_click(self._confirm)
         self.generate_button.on_click(self._generate)
         self.existing_button.on_click(self._validate_existing)
@@ -73,41 +83,86 @@ class ScenarioBuilderApp:
             and self.state.conversation_session is not None
         )
 
+        status = {}
+
+        if ready:
+
+            try:
+
+                status = conversation_state(self.state)
+
+            except Exception:
+
+                # Em caso de falha, bloqueia confirmacao e geracao.
+                status = {}
+
+        complete = (
+            ready
+            and status.get("nodes_ready") is True
+            and status.get("valid") is True
+            and status.get("complete") is True
+            and not status.get("errors")
+            and not status.get("missing")
+        )
+
+        confirmed = (
+            complete
+            and status.get("confirmed") is True
+        )
+
+        self.init_button.disabled = initialized
+
         self.send_button.disabled = not initialized
         self.entry.disabled = not initialized
 
-        self.confirm_button.disabled = not ready
-        self.generate_button.disabled = not ready
+        self.validate_button.disabled = not ready
+
+        self.confirm_button.disabled = (
+            not complete or confirmed
+        )
+
+        self.generate_button.disabled = not confirmed
 
         if not initialized:
 
             self.phase_indicator.value = (
-                "<b>Fase:</b> agente nao inicializado"
+                "<b>Fase:</b> agente não inicializado"
             )
 
         elif agent.phase == agent.PHASE_NODES:
 
             self.phase_indicator.value = (
                 "<b>Fase NODES:</b> "
-                "investigacao e construcao de nodes.csv"
+                "investigação e construção de nodes.csv"
             )
 
         elif ready:
 
-            count = len(
-                self.state.validated_rows
-            )
+            count = len(self.state.validated_rows)
+
+            if confirmed:
+
+                detail = "cenário válido, completo e confirmado"
+
+            elif complete:
+
+                detail = "cenário pronto para confirmação"
+
+            else:
+
+                detail = "configuração técnica em andamento"
 
             self.phase_indicator.value = (
                 "<b>Fase SCENARIO:</b> "
-                f"nodes.csv validado ({count} nos)"
+                f"nodes.csv validado ({count} nós); "
+                f"{detail}"
             )
 
         else:
 
             self.phase_indicator.value = (
                 "<b>Fase SCENARIO:</b> "
-                "validacao de nodes.csv pendente"
+                "validação de nodes.csv pendente"
             )
 
     def _prepare_current_nodes(self):
@@ -223,27 +278,31 @@ class ScenarioBuilderApp:
             self._show_state()
 
     def _initialize(self, _):
-        with self.init_output:
-            self.init_output.clear_output(wait=True)
-            try:
-                if self.state.agent is not None:
-                    print("Agente já inicializado; sessão atual preservada.")
+        try:
+            with self.init_output:
+                self.init_output.clear_output(wait=True)
+                try:
+                    if self.state.agent is not None:
+                        print("Agente já inicializado; sessão atual preservada.")
 
-                    synchronize_agent_state(
-                        self.state
-                    )
+                        synchronize_agent_state(
+                            self.state
+                        )
 
+                        self._show_state()
+
+                        return
+                    initialize_agent(self.state)
                     self._show_state()
+                except Exception as exc:
+                    print(f"Inicialização bloqueada: {type(exc).__name__}: {exc}")
 
-                    return
-                initialize_agent(self.state)
-                self._show_state()
-            except Exception as exc:
-                print(f"Inicialização bloqueada: {type(exc).__name__}: {exc}")
+                finally:
 
-            finally:
+                    self._refresh_controls()
 
-                self._refresh_controls()
+        finally:
+            self._refresh_controls()
 
     def _show_state(self):
 
@@ -269,26 +328,30 @@ class ScenarioBuilderApp:
             print()
 
     def _send(self, _):
-        message = self.entry.value.strip()
-        if not message:
-            return
-        self.reply_output.clear_output(wait=True)
-        with self.reply_output:
-            print("Retorno do agente IA")
-            print("=" * 48)
-            try:
-                result = chat(
-                    self.state,
-                    message,
-                )
+        try:
+            message = self.entry.value.strip()
+            if not message:
+                return
+            self.reply_output.clear_output(wait=True)
+            with self.reply_output:
+                print("Retorno do agente IA")
+                print("=" * 48)
+                try:
+                    result = chat(
+                        self.state,
+                        message,
+                    )
 
-                answer = response_text(result, status=conversation_state(self.state))
-            except Exception as exc:
-                answer = f"ERRO: {type(exc).__name__}: {exc}"
-            print(answer)
-        self._history(message, answer)
-        self.entry.value = ""
-        self._show_state()
+                    answer = response_text(result, status=conversation_state(self.state))
+                except Exception as exc:
+                    answer = f"ERRO: {type(exc).__name__}: {exc}"
+                print(answer)
+            self._history(message, answer)
+            self.entry.value = ""
+            self._show_state()
+
+        finally:
+            self._refresh_controls()
 
     def _clear(self, _):
         # Mantém o estado interno do agente, exatamente como o notebook original.
@@ -297,33 +360,99 @@ class ScenarioBuilderApp:
         self.state_output.clear_output()
 
     def _confirm(self, _):
-        with self.action_output:
-            self.action_output.clear_output(wait=True)
-            try:
-                require_scenario_ready(
-                    self.state
-                )
+        try:
+            with self.action_output:
+                self.action_output.clear_output(wait=True)
+                try:
+                    require_scenario_ready(
+                        self.state
+                    )
 
-                result = confirm(self.state)
-                answer = response_text(result, status=conversation_state(self.state))
-                print(answer)
-                self._history("Confirmo o cenário.", answer)
-                self._show_state()
-            except Exception as exc:
-                print(f"Confirmação bloqueada: {type(exc).__name__}: {exc}")
+                    result = confirm(self.state)
+                    answer = response_text(result, status=conversation_state(self.state))
+                    print(answer)
+                    self._history("Confirmo o cenário.", answer)
+                    self._show_state()
+                except Exception as exc:
+                    print(f"Confirmação bloqueada: {type(exc).__name__}: {exc}")
+
+        finally:
+            self._refresh_controls()
 
     def _generate(self, _):
+        try:
+            with self.action_output:
+                self.action_output.clear_output(wait=True)
+                try:
+                    require_scenario_ready(
+                        self.state
+                    )
+
+                    generate(self.state, overwrite=self.replace_toml.value,
+                             base_url=self.sdk_base_url, workspace=self.state.workspace)
+                except Exception as exc:
+                    print(f"Geração bloqueada: {type(exc).__name__}: {exc}")
+
+        finally:
+            self._refresh_controls()
+
+    def _validate_current(self, _):
+
         with self.action_output:
+
             self.action_output.clear_output(wait=True)
+
             try:
-                require_scenario_ready(
-                    self.state
+
+                require_scenario_ready(self.state)
+
+                report = validate_current(self.state)
+
+                if report["validation_ok"]:
+
+                    print(
+                        "CENÁRIO APROVADO NA VALIDAÇÃO LOCAL"
+                    )
+
+                else:
+
+                    print(
+                        "CENÁRIO AINDA NÃO ESTÁ PRONTO"
+                    )
+
+                print()
+
+                print(
+                    response_text(
+                        {
+                            "action": "collect_missing_fields",
+                            "missing": report["missing"],
+                        },
+                        status=conversation_state(self.state),
+                    )
                 )
 
-                generate(self.state, overwrite=self.replace_toml.value,
-                         base_url=self.sdk_base_url, workspace=self.state.workspace)
+                print()
+
+                print("=== DIAGNÓSTICO TÉCNICO ===")
+
+                print(
+                    json.dumps(
+                        report,
+                        indent=2,
+                        ensure_ascii=False,
+                        default=str,
+                    )
+                )
+
             except Exception as exc:
-                print(f"Geração bloqueada: {type(exc).__name__}: {exc}")
+
+                print(
+                    f"Validação bloqueada: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
+        self._refresh_controls()
 
     def _validate_existing(self, _):
         with self.existing_output:
@@ -337,23 +466,94 @@ class ScenarioBuilderApp:
                 print(f"VALIDAÇÃO NÃO CONCLUÍDA: {type(exc).__name__}: {exc}")
 
     def render(self):
+
         state = self.state
+
         display(widgets.VBox([
-            widgets.HTML("<h3>1. Projeto e preparação de nodes.csv</h3>"),
-            widgets.HTML(f"<p>Projeto: <code>{state.project_root}</code><br>Fontes: <code>{state.data_root}</code></p>"),
-            self.upload, self.replace_uploads, widgets.HBox([self.upload_button, self.prepare_button]), self.nodes_output,
-            widgets.HTML("<h3>2. Validação independente de projeto existente (SDK)</h3>"),
-            self.existing_name, self.existing_button, self.existing_output,
-            widgets.HTML("<h3>3. Inicializar agente</h3>"), self.init_button, self.init_output,
+
+            widgets.HTML(
+                "<h3>1. Projeto e arquivos de origem</h3>"
+            ),
+
+            widgets.HTML(
+                f"<p>Projeto: <code>{state.project_root}</code>"
+                f"<br>Fontes: <code>{state.data_root}</code></p>"
+            ),
+
+            self.upload,
+            self.replace_uploads,
+
+            widgets.HBox([
+                self.upload_button,
+                self.prepare_button,
+            ]),
+
+            self.nodes_output,
+
+            widgets.HTML(
+                "<h3>2. Iniciar agente</h3>"
+            ),
+
+            self.init_button,
+            self.init_output,
             self.phase_indicator,
-            widgets.HTML("<h3>4. Conversar com o agente</h3>"),
-            self.entry, widgets.HBox([self.send_button, self.clear_button]),
-            widgets.HTML("<h3>Retorno do agente IA</h3>"), self.reply_output,
-            widgets.HTML("<h3>Histórico da conversa</h3>"), self.history_output,
-            widgets.HTML("<h3>Estado atual do cenário</h3>"), self.state_output,
-            widgets.HTML("<h3>5. Confirmar e gerar scenario.toml</h3>"),
-            widgets.HBox([self.confirm_button, self.generate_button]), self.replace_toml, self.action_output,
+
+            widgets.HTML(
+                "<h3>3. Conversar com o agente</h3>"
+            ),
+
+            self.entry,
+
+            widgets.HBox([
+                self.send_button,
+                self.clear_button,
+            ]),
+
+            widgets.HTML(
+                "<h3>Retorno do agente IA</h3>"
+            ),
+
+            self.reply_output,
+
+            widgets.HTML(
+                "<h3>Histórico da conversa</h3>"
+            ),
+
+            self.history_output,
+
+            widgets.HTML(
+                "<h3>Estado atual do cenário</h3>"
+            ),
+
+            self.state_output,
+
+            widgets.HTML(
+                "<h3>4. Validar, confirmar e gerar cenário</h3>"
+            ),
+
+            widgets.HBox([
+                self.validate_button,
+                self.confirm_button,
+                self.generate_button,
+            ]),
+
+            self.replace_toml,
+            self.action_output,
+
+            widgets.HTML(
+                "<h3>5. Validação independente de projeto existente (SDK)</h3>"
+            ),
+
+            self.existing_name,
+            self.existing_button,
+            self.existing_output,
+
         ]))
-        # O comportamento de preparação inicial é preservado, mas o agente só inicia por ação explícita.
+
+        # Preserva a preparacao deterministica inicial.
+        # O agente somente inicia mediante acao explicita.
         self._prepare(None)
+
+        self._refresh_controls()
+
         return self

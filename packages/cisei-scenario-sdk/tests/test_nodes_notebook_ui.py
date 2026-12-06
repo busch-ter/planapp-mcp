@@ -200,17 +200,30 @@ class NotebookUITests(unittest.TestCase):
             self.app.send_button.disabled
         )
 
-        self.assertFalse(
+        self.assertTrue(
             self.app.confirm_button.disabled
         )
 
-        self.assertFalse(
+        self.assertTrue(
             self.app.generate_button.disabled
         )
 
         self.assertEqual(
             len(self.client.responses.calls),
             0,
+        )
+
+        # nodes.csv pronto nao implica cenario completo.
+        self.assertFalse(
+            self.app.validate_button.disabled
+        )
+
+        self.assertTrue(
+            self.app.confirm_button.disabled
+        )
+
+        self.assertTrue(
+            self.app.generate_button.disabled
         )
 
     def test_UI02_without_nodes(self):
@@ -361,11 +374,11 @@ class NotebookUITests(unittest.TestCase):
             self.state.conversation_session
         )
 
-        self.assertFalse(
+        self.assertTrue(
             self.app.confirm_button.disabled
         )
 
-        self.assertFalse(
+        self.assertTrue(
             self.app.generate_button.disabled
         )
 
@@ -381,6 +394,19 @@ class NotebookUITests(unittest.TestCase):
         self.assertEqual(
             len(self.client.responses.calls),
             1,
+        )
+
+        # nodes.csv pronto nao implica cenario completo.
+        self.assertFalse(
+            self.app.validate_button.disabled
+        )
+
+        self.assertTrue(
+            self.app.confirm_button.disabled
+        )
+
+        self.assertTrue(
+            self.app.generate_button.disabled
         )
 
     def test_UI06_preserve_agent_and_history(self):
