@@ -637,6 +637,220 @@ class NodesAgentIntegrationTests(
 
         self.assert_no_outputs()
 
+    def test_NI22_real_domain_context_in_model_request(self):
+
+        from cisei_scenario_sdk.scenario_domain.providers.cisei_plugin import (
+            CISEIPluginDomainContextProvider,
+        )
+
+        section_name = "nodes_compilation_specification"
+
+        def extract_domain_context(message):
+            decoder = json.JSONDecoder()
+
+            for index, char in enumerate(message):
+
+                if char != "{":
+                    continue
+
+                try:
+                    context, _ = decoder.raw_decode(
+                        message[index:]
+                    )
+                except json.JSONDecodeError:
+                    continue
+
+                if (
+                    isinstance(context, dict)
+                    and isinstance(
+                        context.get("sections"), list
+                    )
+                ):
+                    return context
+
+            self.fail(
+                "Objeto JSON de contexto nao encontrado "
+                "na requisicao ao modelo."
+            )
+
+
+        provider = CISEIPluginDomainContextProvider()
+
+        reference = (
+            provider.references_path
+            / "12_NODES_COMPILATION_SPECIFICATION.md"
+        ).read_text(encoding="utf-8").strip()
+
+        canonical_header = (
+            "site_id,device_profile,kind,lat,lon,x,y,"
+            "mount_height_m,connected,can_route,rank"
+        )
+
+        agent, client = self.agent(
+            [
+                self.proposal(),
+                self.question(),
+            ],
+            provider=provider,
+        )
+
+        original_source = self.source.read_bytes()
+
+        self.assertEqual(agent.phase, "NODES")
+
+        result = agent.chat(
+            "Planejamento LTE em 450 MHz. "
+            "Use o mapeamento de teste."
+        )
+
+        self.assertEqual(
+            result["action"],
+            "propose_nodes_mapping",
+        )
+
+        self.assertEqual(
+            len(client.responses.calls),
+            1,
+        )
+
+        nodes_input = client.responses.calls[0]["input"]
+
+        nodes_context_messages = [
+            message["content"]
+            for message in nodes_input
+            if isinstance(message.get("content"), str)
+            and message["content"].startswith(
+                "DOMAIN CONTEXT"
+            )
+        ]
+
+        self.assertEqual(
+            len(nodes_context_messages),
+            1,
+        )
+
+        nodes_context = extract_domain_context(
+            nodes_context_messages[0]
+        )
+
+        sections = nodes_context["sections"]
+
+        matching = [
+            section
+            for section in sections
+            if section["name"] == section_name
+        ]
+
+        self.assertEqual(len(sections), 6)
+        self.assertEqual(len(matching), 1)
+
+        self.assertEqual(
+            matching[0]["content"],
+            reference,
+        )
+
+        self.assertIn(
+            canonical_header,
+            matching[0]["content"],
+        )
+
+        self.assertFalse(self.nodes.exists())
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.scenario.exists())
+
+        agent.chat(
+            "Confirmo o mapeamento do nodes.csv"
+        )
+
+        self.assertEqual(
+            agent.phase,
+            "SCENARIO",
+        )
+
+        self.assertTrue(self.nodes.is_file())
+        self.assertTrue(self.config.is_file())
+        self.assertFalse(self.scenario.exists())
+
+        nodes_before = self.nodes.read_bytes()
+
+        agent.chat(
+            "Continue a configuracao tecnica."
+        )
+
+        self.assertEqual(
+            len(client.responses.calls),
+            2,
+        )
+
+        scenario_input = (
+            client.responses.calls[-1]["input"]
+        )
+
+        scenario_context_messages = [
+            message["content"]
+            for message in scenario_input
+            if isinstance(message.get("content"), str)
+            and message["content"].startswith(
+                "DOMAIN CONTEXT"
+            )
+        ]
+
+        self.assertEqual(
+            len(scenario_context_messages),
+            1,
+        )
+
+        scenario_context = extract_domain_context(
+            scenario_context_messages[0]
+        )
+
+        scenario_names = [
+            section["name"]
+            for section in scenario_context["sections"]
+        ]
+
+        self.assertEqual(len(scenario_names), 5)
+
+        self.assertNotIn(
+            section_name,
+            scenario_names,
+        )
+
+        history = json.dumps(
+            scenario_input,
+            ensure_ascii=False,
+        )
+
+        self.assertIn(
+            "Planejamento LTE em 450 MHz",
+            history,
+        )
+
+        self.assertIn(
+            "Confirmo o mapeamento do nodes.csv",
+            history,
+        )
+
+        self.assertEqual(
+            agent.explicit_requirements[
+                "radio"
+            ]["frequency_mhz"],
+            450,
+        )
+
+        self.assertEqual(
+            self.source.read_bytes(),
+            original_source,
+        )
+
+        self.assertEqual(
+            self.nodes.read_bytes(),
+            nodes_before,
+        )
+
+        self.assertFalse(self.scenario.exists())
+
+
     def test_NI11_domain_context_and_history(
         self,
     ):

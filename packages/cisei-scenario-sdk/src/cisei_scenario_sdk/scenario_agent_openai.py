@@ -28,6 +28,10 @@ from cisei_scenario_sdk.scenario_domain.provider import DomainContextProvider
 
 
 DEFAULT_MODEL = "gpt-5.6-luna"
+
+NODES_DOMAIN_CONTEXT_SECTION = (
+    "nodes_compilation_specification"
+)
 DEFAULT_DOMAIN_CONTEXT_SECTIONS = (
     "scenario_format",
     "assistant_workflow",
@@ -940,10 +944,34 @@ Retorne JSON válido apenas, sem Markdown.
             return {}
 
         try:
+            sections = self.domain_context_sections
+
+            if self.phase == self.PHASE_NODES:
+                supports_section = getattr(
+                    self.domain_context_provider,
+                    "supports_section",
+                    None,
+                )
+
+                if (
+                    NODES_DOMAIN_CONTEXT_SECTION
+                    not in sections
+                    and callable(supports_section)
+                    and supports_section(
+                        NODES_DOMAIN_CONTEXT_SECTION
+                    )
+                ):
+                    sections = (
+                        *sections,
+                        NODES_DOMAIN_CONTEXT_SECTION,
+                    )
+
             context = self.domain_context_provider.get_context(
-                sections=self.domain_context_sections
+                sections=sections
             )
+
             return context.to_dict()
+
         except Exception as exc:
             raise ScenarioAgentOpenAIError(
                 f"Failed to load domain context: {exc}"
@@ -1572,6 +1600,17 @@ A compilacao deterministica ja foi tentada.
 REGRAS
 
 - O nodes.csv e obrigatorio.
+- Seu esquema canonico e um contrato externo imutavel.
+- Nunca adicione, remova, renomeie ou reordene colunas.
+- Preserve exatamente estas onze colunas:
+  site_id,device_profile,kind,lat,lon,x,y,mount_height_m,connected,can_route,rank
+- Nunca introduza uma coluna tech.
+- Preserve os tipos e a semantica dos campos.
+- Use device_profile como evidencia semantica da tecnologia,
+  nunca como definicao exclusiva da tecnologia.
+- Nao infira parametros tecnicos somente pelo nome do perfil.
+- Consulte nodes_compilation_specification no contexto de
+  dominio quando essa referencia estiver disponivel.
 - Nao gere registros CSV diretamente.
 - Nao escreva arquivos.
 - Nao execute codigo arbitrario.
@@ -1693,6 +1732,16 @@ REGRAS DO MAPEAMENTO
 - Use join_by_site_id somente quando as chaves forem
   unicas e os inventarios forem integralmente compativeis.
 - Cada fonte exige file, encoding, delimiter e columns.
+- Cada fonte deve mapear site_id para sua coluna identificadora.
+- A direcao de columns e campo canonico -> coluna original.
+- Nao forneca site_id como constante.
+- Em join_by_site_id, os campos obrigatorios sao avaliados
+  apos a consolidacao das fontes complementares.
+- Nao exija todos os campos obrigatorios em cada fonte parcial.
+- source_crs exige o mapeamento de x e y.
+- Para latitude e longitude WGS84, mapeie lat e lon
+  diretamente, sem declarar source_crs desnecessariamente.
+- Nao confunda source_crs com scenario.working_crs.
 - decimal_separator e source_crs podem ser informados
   quando necessarios e sustentados por evidencias.
 - constants deve conter somente valores autorizados.

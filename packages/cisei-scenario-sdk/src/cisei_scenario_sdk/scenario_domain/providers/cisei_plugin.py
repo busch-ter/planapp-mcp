@@ -41,7 +41,7 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
     """
 
     PROVIDER_ID = "cisei_plugin"
-    PROVIDER_VERSION = "0.5.0"
+    PROVIDER_VERSION = "0.6.0"
     CONTEXT_VERSION = "1"
 
     PLUGIN_NAME = "cisei-planning-engineering"
@@ -49,6 +49,9 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
     PLUGIN_GUIDANCE_REVIEW = "2026-09-29"
 
     DOCUMENTS: dict[str, str] = {
+        "nodes_compilation_specification": (
+            "12_NODES_COMPILATION_SPECIFICATION.md"
+        ),
         "agent_instructions": "00_AGENT_INSTRUCTIONS.md",
         "current_architecture": "01_CURRENT_ARCHITECTURE.md",
         "workspace_and_sdk": "02_WORKSPACE_AND_SDK.md",
@@ -72,6 +75,11 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
     }
 
     DOCUMENT_DESCRIPTIONS: dict[str, str] = {
+        "nodes_compilation_specification": (
+            "Implemented canonical nodes.csv contract, "
+            "generic source mapping, consolidation, "
+            "validation, approval and technology evidence."
+        ),
         "custom_metric_specification": (
             "Implemented custom metric compiler contract, "
             "variables, expressions, parameters, validation "
@@ -324,6 +332,7 @@ class CISEIPluginDomainContextProvider(DomainContextProvider):
         """
 
         classifications = {
+            "nodes_compilation_specification": IMPLEMENTED,
             "agent_instructions": IMPLEMENTED,
             "current_architecture": IMPLEMENTED,
             "workspace_and_sdk": IMPLEMENTED,
