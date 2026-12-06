@@ -428,7 +428,21 @@ class ScenarioBuilderApp:
                             "action": "collect_missing_fields",
                             "missing": report["missing"],
                         },
-                        status=conversation_state(self.state),
+                        status={
+                            **conversation_state(self.state),
+                            "valid": (
+                                report["valid"]
+                                and not report["errors"]
+                            ),
+                            "complete": report["validation_ok"],
+                            "confirmed": (
+                                report["confirmed"]
+                                and report["validation_ok"]
+                            ),
+                            "errors": report["errors"],
+                            "missing": report["missing"],
+                            "warnings": report["warnings"],
+                        },
                     )
                 )
 

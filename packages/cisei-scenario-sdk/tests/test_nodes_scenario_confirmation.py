@@ -26,6 +26,7 @@ class TestScenarioConfirmation(unittest.TestCase):
         }
 
         self.ready = {
+            "phase": "SCENARIO",
             "nodes_ready": True,
             "valid": True,
             "complete": True,
@@ -231,9 +232,11 @@ class TestScenarioConfirmation(unittest.TestCase):
             ],
         ), patch.object(
             workflow,
-            "validate_profiles",
+            "validate_current",
             return_value={
-                "profiles_without_device_definition": [],
+                "validation_ok": True,
+                "errors": [],
+                "missing": [],
             },
         ), patch.object(
             workflow,
@@ -271,9 +274,11 @@ class TestScenarioConfirmation(unittest.TestCase):
             ],
         ), patch.object(
             workflow,
-            "validate_profiles",
+            "validate_current",
             return_value={
-                "profiles_without_device_definition": [],
+                "validation_ok": True,
+                "errors": [],
+                "missing": [],
             },
         ), patch.object(
             workflow,
@@ -323,6 +328,36 @@ class TestScenarioConfirmation(unittest.TestCase):
                 )
 
                 status = keywords["status"]
+
+                if isinstance(status, ast.Dict):
+                    fields = {
+                        key.value: value
+                        for key, value in zip(
+                            status.keys, status.values
+                        )
+                        if isinstance(key, ast.Constant)
+                    }
+
+                    self.assertTrue({
+                        "valid",
+                        "complete",
+                        "confirmed",
+                        "errors",
+                        "missing",
+                        "warnings",
+                    }.issubset(fields))
+
+                    inherited = [
+                        value
+                        for key, value in zip(
+                            status.keys, status.values
+                        )
+                        if key is None
+                    ]
+
+                    self.assertEqual(len(inherited), 1)
+
+                    status = inherited[0]
 
                 self.assertIsInstance(
                     status,

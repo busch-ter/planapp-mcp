@@ -43,6 +43,11 @@ class NotebookCallbackTests(unittest.TestCase):
             PHASE_NODES="NODES",
             PHASE_SCENARIO="SCENARIO",
             phase="SCENARIO",
+            scenario=Mock(),
+        )
+
+        self.agent.scenario.generate_toml.return_value = (
+            '[scenario]\nworking_crs = "EPSG:31982"\n'
         )
 
         self.rows = [
@@ -57,6 +62,7 @@ class NotebookCallbackTests(unittest.TestCase):
             validated_rows=self.rows,
             compiler=Mock(),
             nodes_path=Mock(),
+            project_root=Mock(),
         )
 
         self.state.compiler.read_csv.return_value = (
@@ -138,6 +144,14 @@ class NotebookCallbackTests(unittest.TestCase):
             return_value={
                 "profiles_without_device_definition":
                     profiles or [],
+            },
+        ), patch.object(
+            workflow,
+            "validate_project",
+            return_value={
+                "level1_ok": True,
+                "errors": [],
+                "warnings": [],
             },
         ):
 
@@ -294,6 +308,14 @@ class NotebookCallbackTests(unittest.TestCase):
             self.state.nodes_path
         )
 
+        self.agent.scenario.generate_toml.assert_called_once_with(
+            require_confirmation=False
+        )
+
+        self.assertIs(report["level1_ok"], True)
+        self.assertEqual(report["engine_validation"], "not_run")
+        self.assertFalse(report["planning_authorized"])
+
     def test_CB11_local_validation_incomplete(self):
 
         report = self.validate(
@@ -347,9 +369,16 @@ class NotebookCallbackTests(unittest.TestCase):
 
         report = {
             "validation_ok": True,
+            "valid": True,
+            "complete": True,
+            "confirmed": False,
             "missing": [],
             "errors": [],
+            "warnings": [],
             "validated_nodes": 2,
+            "level1_ok": True,
+            "engine_validation": "not_run",
+            "planning_authorized": False,
         }
 
         with patch.object(
@@ -367,7 +396,7 @@ class NotebookCallbackTests(unittest.TestCase):
             app,
             "response_text",
             return_value="Cenario valido.",
-        ), patch.object(
+        ) as render_response, patch.object(
             self.ui,
             "_refresh_controls",
         ) as refresh, patch(
@@ -375,6 +404,15 @@ class NotebookCallbackTests(unittest.TestCase):
         ) as output:
 
             self.ui._validate_current(None)
+
+            render_response.assert_called_once()
+
+            rendered_status = render_response.call_args.kwargs["status"]
+
+            self.assertTrue(rendered_status["valid"])
+            self.assertTrue(rendered_status["complete"])
+            self.assertFalse(rendered_status["confirmed"])
+            self.assertEqual(rendered_status["errors"], [])
 
         require.assert_called_once_with(
             self.state
