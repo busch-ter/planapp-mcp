@@ -36,13 +36,22 @@ class CompilationReport:
     rows_written: int
     strategy: str
     assessments: tuple[SourceAssessment, ...]
+    rows_validated: int | None = None
+    inventory_sha256: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "output_path": self.output_path,
             "selected_sources": list(self.selected_sources),
             "rows_written": self.rows_written,
+            "rows_validated": (
+                self.rows_written
+                if self.rows_validated is None
+                else self.rows_validated
+            ),
             "strategy": self.strategy,
+            "inventory_sha256": self.inventory_sha256,
+            "assessment_scope": "generic_canonical_sources",
             "assessments": [asdict(item) for item in self.assessments],
         }
 
@@ -57,6 +66,25 @@ class _TableSource:
     @property
     def canonical_headers(self) -> set[str]:
         return set(self.headers).intersection(NodesCompiler.COLUMNS)
+
+
+def inventory_sha256(path: Path) -> str:
+    import hashlib
+
+    path = Path(path)
+
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Inventario inexistente ou invalido.")
+
+    digest = hashlib.sha256()
+
+    with path.open("rb") as stream:
+        for chunk in iter(
+            lambda: stream.read(1024 * 1024), b""
+        ):
+            digest.update(chunk)
+
+    return digest.hexdigest()
 
 
 class NodesCompiler:
@@ -895,13 +923,23 @@ class NodesCompiler:
 
             destination = self.default_output
             if destination.exists() and not overwrite_existing:
+                digest = inventory_sha256(destination)
+
                 rows = self.read_csv(destination)
+
+                if inventory_sha256(destination) != digest:
+                    raise RuntimeError(
+                        "Inventario alterado durante a validacao."
+                    )
+
                 self.last_report = CompilationReport(
                     output_path=str(destination),
                     selected_sources=(self._relative(destination),),
-                    rows_written=len(rows),
+                    rows_written=0,
                     strategy="validated_existing",
                     assessments=tuple(self.analyze_sources()),
+                    rows_validated=len(rows),
+                    inventory_sha256=digest,
                 )
                 return destination
 
@@ -1110,6 +1148,8 @@ class NodesCompiler:
             rows_written=len(rows),
             strategy=strategy,
             assessments=tuple(assessments),
+            rows_validated=len(rows),
+            inventory_sha256=inventory_sha256(destination),
         )
 
         return destination

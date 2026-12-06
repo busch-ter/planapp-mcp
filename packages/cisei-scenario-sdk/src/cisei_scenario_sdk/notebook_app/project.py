@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from cisei_scenario_sdk.nodes_compiler import NodesCompiler
 from .state import BuilderState
+from .provenance import update_preparation_report
 
 
 def create_state(name: str, workspace: Path, code_root: Path) -> BuilderState:
@@ -27,7 +28,9 @@ def prepare_nodes(state: BuilderState) -> bool:
         state.nodes_path = state.compiler.prepare_output(overwrite_existing=False)
         if state.compiler.last_report is None:
             raise RuntimeError("Compilador não produziu relatório.")
-        state.preparation_report = state.compiler.last_report.as_dict()
+        update_preparation_report(
+            state, state.compiler.last_report
+        )
         state.nodes_ready = state.nodes_path.is_file()
         print("=== PREPARAÇÃO DE nodes.csv ===")
         import json

@@ -399,7 +399,7 @@ def commit_approved_mapping(
     *,
     config_text: str,
     source_snapshot: dict[str, str],
-) -> None:
+) -> str:
 
     from .nodes_compiler import NodesCompiler
     from .nodes_source_generic import _resolve_source
@@ -535,6 +535,8 @@ def commit_approved_mapping(
             _sync_directory(project)
 
             _recover_locked(project)
+
+            return manifest["files"]["nodes.csv"]
 
         finally:
             # Uma transacao registrada nunca e descartada

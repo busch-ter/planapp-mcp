@@ -2960,7 +2960,7 @@ Nao retorne Markdown.
 
         from .nodes_transaction import commit_approved_mapping
 
-        commit_approved_mapping(
+        approved_inventory_sha256 = commit_approved_mapping(
             project,
             config_text=content,
             source_snapshot=proposal["source_snapshot"],
@@ -2982,6 +2982,27 @@ Nao retorne Markdown.
             raise ScenarioAgentOpenAIError(
                 "Compilacao concluida, mas o ScenarioAgent "
                 "nao foi ativado."
+            )
+
+        from dataclasses import replace as replace_report
+        from .nodes_compiler import inventory_sha256
+
+        report = self.nodes_compiler.last_report
+
+        if (
+            report is not None
+            and report.strategy == "validated_existing"
+            and report.inventory_sha256 == approved_inventory_sha256
+            and inventory_sha256(nodes_path) == approved_inventory_sha256
+        ):
+            self.nodes_compiler.last_report = replace_report(
+                report,
+                strategy="ai_approved_mapping",
+                selected_sources=tuple(
+                    "data/" + name
+                    for name in sorted(proposal["source_snapshot"])
+                ),
+                rows_written=report.rows_validated,
             )
 
         result = {

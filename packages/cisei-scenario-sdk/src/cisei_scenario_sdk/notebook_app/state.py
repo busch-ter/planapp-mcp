@@ -17,3 +17,5 @@ class BuilderState:
     agent: Any = None
     conversation_session: Any = None
     validated_rows: list = field(default_factory=list)
+    inventory_sha256: str | None = None
+    inventory_provenance: dict | None = None

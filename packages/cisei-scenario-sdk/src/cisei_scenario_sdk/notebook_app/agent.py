@@ -1,4 +1,5 @@
 import json
+from .provenance import update_preparation_report
 from cisei_scenario_sdk.scenario_agent_openai import create_scenario_agent_openai
 from cisei_scenario_sdk.scenario_domain.providers import CISEIPluginDomainContextProvider
 
@@ -29,11 +30,7 @@ def synchronize_agent_state(state):
 
         report = state.compiler.last_report
 
-        state.preparation_report = (
-            report.as_dict()
-            if report is not None
-            else None
-        )
+        update_preparation_report(state, report)
 
         return False
 
@@ -115,11 +112,7 @@ def synchronize_agent_state(state):
 
     report = state.compiler.last_report
 
-    state.preparation_report = (
-        report.as_dict()
-        if report is not None
-        else None
-    )
+    update_preparation_report(state, report)
 
     state.nodes_ready = True
 
