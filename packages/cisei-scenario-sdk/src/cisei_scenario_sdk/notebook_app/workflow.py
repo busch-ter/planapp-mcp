@@ -140,25 +140,33 @@ def confirm(state):
             + "; ".join(map(str, details))
         )
 
-    result = chat(state, "Confirmo o cenário.")
+    # O clique explicito do usuario autoriza a confirmacao.
+    # Nao delegar esta operacao ao LLM.
+    state.conversation_session.confirm()
 
-    # A resposta do agente nao substitui o estado da sessao.
     status = conversation_state(state)
 
-    if (
-        isinstance(result, dict)
-        and result.get("action") == "confirm"
-        and (
-            status.get("valid") is not True
-            or status.get("complete") is not True
-            or status.get("confirmed") is not True
-            or status.get("nodes_ready") is False
+    if not all(
+        status.get(key) is True
+        for key in (
+            "valid",
+            "complete",
+            "confirmed",
+            "nodes_ready",
         )
     ):
-        result = dict(result)
-        result["confirmation_succeeded"] = False
+        raise RuntimeError(
+            "A sessão não confirmou o cenário corretamente."
+        )
 
-    return result
+    return {
+        "action": "confirm",
+        "confirmation_succeeded": True,
+        "assistant_message": (
+            "Cenário confirmado. "
+            "A geração do scenario.toml permanece pendente."
+        ),
+    }
 
 
 def generate(state, *, overwrite=False, base_url, workspace):
@@ -479,7 +487,9 @@ def validate_current(state):
 
     if complete:
         try:
-            text = state.agent.scenario.generate_toml(
+            # Preview in memory only. Final generation still
+            # requires explicit confirmation through the agent.
+            text = state.conversation_session.builder.generate_toml(
                 require_confirmation=False,
             )
 

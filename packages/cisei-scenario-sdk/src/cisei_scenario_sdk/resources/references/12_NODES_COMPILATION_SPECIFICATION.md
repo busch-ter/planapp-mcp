@@ -12,6 +12,21 @@ consolidates, validates and writes the resulting data.
 The agent must not generate arbitrary executable transformation
 code or invent missing engineering information.
 
+NODES and SCENARIO are distinct authoring phases.
+
+NODES does not require an existing scenario.toml.
+Explicitly authorized device_profile identifiers may be
+used before their technical device definitions exist.
+
+Do not require frequency, transmission power, antenna
+definitions, interfaces or planning metrics to complete
+the NODES phase.
+
+Collect those parameters during SCENARIO authoring.
+
+Preserve relevant technical information already supplied
+by the user without requesting it again.
+
 ## 2. Immutable canonical schema
 
 The canonical nodes.csv schema is an external planning-engine
@@ -131,6 +146,7 @@ Use the available read-only investigation tools to identify:
 - field delimiter;
 - column names;
 - representative values, when authorized;
+- low-cardinality categorical values, when authorized;
 - identifier uniqueness;
 - relationships between sources;
 - coordinate representation;
@@ -142,6 +158,23 @@ Do not access paths outside the authorized data directory.
 
 Do not assume that similarly named columns have identical
 semantics without supporting evidence.
+
+Use categorical_columns and categorical_summary returned
+by inspection tools when available and authorized.
+
+Categorical discovery is heuristic. It is not proof of
+field semantics and is not a privacy guarantee.
+
+Do not interpret an omitted categorical column as evidence
+that the column contains no categories.
+
+Categories explicitly supplied by the user may be used
+without requesting additional raw source values.
+
+Do not request raw samples when headers, counts and
+explicit user information are sufficient.
+
+Respect the application's raw-value authorization policy.
 
 ## 6. Generic declarative mapping contract
 
@@ -169,6 +202,8 @@ Each source accepts only:
 - source_crs
 - columns
 - constants
+- value_maps
+- generated
 
 Required source fields:
 
@@ -182,6 +217,8 @@ Optional source fields:
 - decimal_separator
 - source_crs
 - constants
+- value_maps
+- generated
 
 The file field is relative to the project's data directory.
 
@@ -210,13 +247,147 @@ with explicitly established constant values.
 
 Do not use constants to invent missing information.
 
-Do not map and assign a constant to the same target field.
+A canonical target field must not be defined in more
+than one of columns, constants, value_maps or generated.
 
-Every source must map site_id to an original identifier
-column. Do not provide site_id as a constant.
+Preserve original site_id values when an adequate
+identifier column exists.
+
+When no adequate identifier exists, site_id may be
+generated using an explicitly authorized generated.site_id
+rule in concat mode.
+
+Do not provide site_id as a constant or value map.
 
 Do not introduce unknown mapping fields or unsupported
 transformation instructions.
+
+### 6.1 Conditional value mapping
+
+The value_maps property supports deterministic categorical
+mapping from original source values to canonical fields.
+
+Each target field contains exactly:
+
+- column: exact original source column name.
+- values: non-empty mapping from source categories
+  to explicitly established canonical values.
+
+Illustrative TOML:
+
+[sources.value_maps.device_profile]
+column = "TIPO_ATIVO"
+
+[sources.value_maps.device_profile.values]
+RELIGADOR = "lorawan_meter"
+MEDIDOR = "lorawan_meter"
+GATEWAY_LORAWAN = "lorawan_gateway"
+
+Equivalent declarative JSON:
+
+{
+  "value_maps": {
+    "device_profile": {
+      "column": "TIPO_ATIVO",
+      "values": {
+        "RELIGADOR": "lorawan_meter",
+        "MEDIDOR": "lorawan_meter",
+        "GATEWAY_LORAWAN": "lorawan_gateway"
+      }
+    }
+  }
+}
+
+These values are examples, not project defaults.
+
+Rules:
+
+- Use exact source categories after whitespace trimming.
+- Category matching is case-sensitive.
+- Use non-empty category keys and supported scalar values.
+- Do not map site_id through value_maps.
+- Do not overlap targets with columns or constants.
+- Boolean, numeric and classification values must satisfy
+  the canonical field validation rules.
+- Use the string "inf" for positive infinite rank in JSON.
+- Do not introduce a default category or wildcard.
+- Unknown or missing categories must not silently produce
+  fabricated values or cause records to be discarded.
+- Resolve unmapped categories before publication.
+
+A single source may use several value_maps rules for
+device_profile, kind, connected, can_route, rank and
+other supported canonical fields.
+
+### 6.2 Deterministic identifier generation
+
+The generated property supports deterministic generation
+of site_id when an original source lacks an adequate
+identifier column.
+
+Only site_id may be generated.
+
+Illustrative TOML:
+
+[sources.generated.site_id]
+strategy = "sequence"
+prefix = "TORRE_"
+start = 1
+width = 4
+
+Equivalent declarative JSON:
+
+{
+  "generated": {
+    "site_id": {
+      "strategy": "sequence",
+      "prefix": "TORRE_",
+      "start": 1,
+      "width": 4
+    }
+  }
+}
+
+The example produces TORRE_0001, TORRE_0002 and subsequent
+identifiers in source record order.
+
+These parameters are examples, not project defaults.
+
+Rules:
+
+- Preserve adequate original identifiers.
+- Obtain explicit user authorization for synthetic IDs.
+- Declare strategy, prefix, start and width explicitly.
+- The supported strategy is "sequence".
+- Prefix must contain 1 to 64 ASCII characters,
+  restricted to letters, digits, underscores and hyphens.
+- Start must be a non-negative integer.
+- Width must be an integer between 1 and 12.
+- Start and subsequent sequence numbers must fit width.
+- Do not simultaneously map or assign site_id elsewhere.
+- Generated identifiers are supported only in concat mode.
+- Never use synthetic sequences to establish relationships
+  between complementary inventories.
+- Detect collisions with original and generated IDs.
+- Reject sequence overflow instead of truncating IDs.
+- Do not silently discard records.
+- Do not modify original source files.
+
+Generated identifiers are reproducible for unchanged
+source record order and unchanged generation rules.
+
+Reordering, inserting or deleting source records may
+change the identifiers assigned to individual installations.
+
+Explain this limitation to the user before approval.
+Do not claim that sequence-based identifiers provide
+persistent equipment identity across changing inventories.
+
+The generated property may coexist with columns,
+constants, value_maps and source_crs for other fields.
+
+The deterministic compiler remains the authority for
+validation and execution of all mapping rules.
 
 ## 7. Consolidation modes
 
@@ -228,7 +399,11 @@ of installations that can be combined vertically.
 Each resulting installation must contain the required
 canonical values.
 
-The resulting site_id values must be unique.
+The resulting site_id values must be unique across all
+sources, including both original and generated identifiers.
+
+Sources without adequate identifiers may use explicitly
+authorized generated.site_id rules.
 
 Do not use concat to combine complementary attributes
 of the same installation.
@@ -238,8 +413,10 @@ of the same installation.
 Use join_by_site_id when multiple files describe
 complementary attributes of the same installations.
 
-Every source must map its own identifier column to
-the canonical site_id field.
+Every source must map its own original identifier column
+to the canonical site_id field.
+
+Generated identifiers are forbidden in join_by_site_id.
 
 Identifier column names may differ between sources.
 
@@ -287,6 +464,25 @@ geographic location of the project.
 
 If the coordinate system cannot be established, ask
 the user before proposing a definitive mapping.
+
+Use decimal_separator="," for source numeric values
+that use a decimal comma.
+
+Do not infer source_crs solely from coordinate magnitudes,
+municipality names or the expected planning region.
+
+The compiler can derive geographic coordinates from
+projected source coordinates using the declared source_crs.
+
+When geographic lat and lon are supplied directly,
+x and y may remain empty during NODES.
+
+Do not require scenario.working_crs to complete NODES
+when geographic coordinates are already available.
+
+The planning working CRS is established during SCENARIO.
+Final coordinate resolution and persistence belong to
+the validated scenario publication workflow.
 
 ## 9. Example: complementary source files
 
@@ -412,15 +608,26 @@ Do not use non-standard JSON Infinity tokens.
 
 Do not assume that the generic adapter supports:
 
-- conditional expressions;
+- arbitrary conditional expressions or formulas;
 - arbitrary Python code;
 - SQL expressions;
-- value-dependent profile assignment;
 - row filtering;
-- calculated columns;
+- arbitrary calculated columns;
 - arbitrary relational joins;
-- automatic unit conversions;
-- automatic technology-specific defaults.
+- automatic engineering-unit conversions;
+- automatic technology-specific defaults;
+- random identifiers;
+- persistent identity tracking across reordered inventories.
+
+Explicit categorical value_maps and deterministic
+generated.site_id rules are supported exceptions to
+the general restrictions on arbitrary transformations.
+
+Do not confuse supported categorical mapping with
+general-purpose conditional expression evaluation.
+
+Do not confuse deterministic identifier generation with
+arbitrary calculated columns.
 
 Only use transformations supported by the current
 compiler contract.
@@ -452,6 +659,18 @@ cannot be executed by the deterministic compiler.
 
 Never bypass experimental compilation or approval.
 
+Present original identifier mappings, synthetic identifier
+rules, categorical mappings, constants, coordinate systems
+and consolidation mode before requesting approval.
+
+Explain any identity-stability limitations associated
+with sequence-generated identifiers.
+
+Report the experimental compilation record count and
+device_profile and kind distributions.
+
+Do not treat an experimental compilation as publication.
+
 Never treat a rejected mapping as valid.
 
 Never silently overwrite an existing valid nodes.csv.
@@ -465,7 +684,14 @@ Use the validated device_profile values as evidence
 when constructing the scenario.
 
 Every device_profile referenced by nodes.csv must have
-a corresponding device definition in scenario.toml.
+a corresponding device definition in the completed
+scenario.toml.
+
+The absence of a technical device definition during NODES
+must not prevent compilation when the profile identifier
+has been explicitly established.
+
+Do not require a completed SCENARIO to construct NODES.
 
 The ScenarioSession is responsible for cross-validation
 between the canonical nodes and the scenario definition.

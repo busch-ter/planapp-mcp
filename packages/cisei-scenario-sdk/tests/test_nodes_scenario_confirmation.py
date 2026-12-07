@@ -5,7 +5,7 @@ import inspect
 import unittest
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cisei_scenario_sdk.notebook_app.agent import (
     response_text,
@@ -33,7 +33,11 @@ class TestScenarioConfirmation(unittest.TestCase):
             "confirmed": True,
         }
 
-        self.state = SimpleNamespace()
+        self.state = SimpleNamespace(
+            conversation_session=SimpleNamespace(
+                confirm=Mock(),
+            ),
+        )
 
     def assert_no_success(self, text):
 
@@ -238,18 +242,22 @@ class TestScenarioConfirmation(unittest.TestCase):
                 "errors": [],
                 "missing": [],
             },
-        ), patch.object(
+        ) as validate, patch.object(
             workflow,
             "chat",
-            return_value=self.response,
-        ):
+        ) as chat:
 
-            result = workflow.confirm(self.state)
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "não confirmou",
+            ):
+                workflow.confirm(self.state)
 
-        self.assertIs(
-            result["confirmation_succeeded"],
-            False,
-        )
+            validate.assert_called_once_with(self.state)
+
+            self.state.conversation_session.confirm.assert_called_once_with()
+
+            chat.assert_not_called()
 
         self.assertNotIn(
             "confirmation_succeeded",
@@ -280,17 +288,37 @@ class TestScenarioConfirmation(unittest.TestCase):
                 "errors": [],
                 "missing": [],
             },
-        ), patch.object(
+        ) as validate, patch.object(
             workflow,
             "chat",
-            return_value=self.response,
-        ):
+        ) as chat:
+
+            def confirm_session():
+                validate.assert_called_once_with(self.state)
+
+            self.state.conversation_session.confirm.side_effect = (
+                confirm_session
+            )
 
             result = workflow.confirm(self.state)
 
+            self.state.conversation_session.confirm.assert_called_once_with()
+
+            chat.assert_not_called()
+
         self.assertEqual(
-            result,
-            self.response,
+            result["action"],
+            "confirm",
+        )
+
+        self.assertIs(
+            result["confirmation_succeeded"],
+            True,
+        )
+
+        self.assertIn(
+            "geração do scenario.toml permanece pendente",
+            result["assistant_message"],
         )
 
     # --------------------------------------------------

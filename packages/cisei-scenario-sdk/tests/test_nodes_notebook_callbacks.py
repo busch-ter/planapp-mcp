@@ -70,7 +70,9 @@ class NotebookCallbackTests(unittest.TestCase):
         self.state = SimpleNamespace(
             agent=self.agent,
             nodes_ready=True,
-            conversation_session=Mock(),
+            conversation_session=SimpleNamespace(
+                builder=Mock(),
+            ),
             validated_rows=self.rows,
             compiler=Mock(),
             nodes_path=Mock(),
@@ -79,6 +81,10 @@ class NotebookCallbackTests(unittest.TestCase):
 
         self.state.compiler.read_csv.return_value = (
             self.rows
+        )
+
+        self.state.conversation_session.builder.generate_toml.return_value = (
+            '[scenario]\nworking_crs = "EPSG:31982"\n'
         )
 
         self.ui.state = self.state
@@ -328,9 +334,10 @@ class NotebookCallbackTests(unittest.TestCase):
             )
             self.assertEqual(call.kwargs, {})
 
-        self.agent.scenario.generate_toml.assert_called_once_with(
+        self.state.conversation_session.builder.generate_toml.assert_called_once_with(
             require_confirmation=False
         )
+        self.agent.scenario.generate_toml.assert_not_called()
 
         self.assertIs(report["level1_ok"], True)
         self.assertEqual(report["engine_validation"], "not_run")

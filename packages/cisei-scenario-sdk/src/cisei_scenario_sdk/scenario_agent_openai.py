@@ -1160,9 +1160,14 @@ Retorne JSON válido apenas, sem Markdown.
                 return action
 
         calls = []
+        deferred_terminal = None
 
         # Valida integralmente todos os objetos antes de
         # devolver qualquer chamada para execucao.
+        #
+        # Uma conclusao terminal pode acompanhar investigacoes,
+        # mas sera descartada. A LLM devera reformula-la
+        # depois de receber as evidencias.
 
         for action in objects:
 
@@ -1203,14 +1208,43 @@ Retorne JSON válido apenas, sem Markdown.
                     action.get("calls")
                 )
 
+            elif name in {
+                "ask_user",
+                "propose_nodes_mapping",
+            }:
+
+                if deferred_terminal is not None:
+
+                    raise ScenarioAgentOpenAIError(
+                        "Multiplas conclusoes NODES nao permitidas."
+                    )
+
+                deferred_terminal = name
+
+                # Nao executa, publica ou preserva o conteudo
+                # da conclusao prematura.
+                continue
+
             else:
 
                 raise ScenarioAgentOpenAIError(
-                    "Multiplas acoes somente sao permitidas "
-                    "para investigacao de fontes."
+                    "Acao nao permitida em resposta "
+                    "combinada da fase NODES."
                 )
 
             calls.extend(batch["calls"])
+
+        if not calls:
+
+            raise ScenarioAgentOpenAIError(
+                "Resposta combinada NODES sem investigacoes."
+            )
+
+        if len(calls) > self.MAX_NODES_TOOL_CALLS:
+
+            raise ScenarioAgentOpenAIError(
+                "Limite total de chamadas NODES excedido."
+            )
 
         # Remove repeticoes preservando a ordem original.
         # As ferramentas de investigacao sao somente leitura.
@@ -1670,7 +1704,7 @@ Retorne JSON válido apenas, sem Markdown.
 
     def _nodes_system_prompt(self) -> str:
 
-        return ("""
+        return (("""
 Voce e o CISEI Scenario Agent na fase NODES.
 
 OBJETIVO
@@ -1700,6 +1734,25 @@ REGRAS
 - Nao execute codigo arbitrario.
 - Nao execute MCP ou Planning Service.
 - Nao construa nem confirme scenario.toml nesta fase.
+- A fase NODES possui contrato independente da fase SCENARIO.
+- Frequencias, potencias de transmissao, antenas, interfaces
+  e metricas pertencem a fase SCENARIO.
+- A ausencia desses parametros nao impede propor um
+  mapeamento de inventario completo.
+- Um device_profile explicitamente informado pelo usuario
+  pode ser utilizado no nodes.csv mesmo quando sua definicao
+  tecnica ainda nao existe no scenario.toml.
+- A definicao tecnica desses perfis sera realizada
+  posteriormente na fase SCENARIO.
+- Nao utilize perfis de exemplos do contextualizador
+  como se fossem os unicos perfis disponiveis.
+- Nao exija scenario.toml preexistente.
+- Nao exija scenario.working_crs quando lat e lon forem
+  suficientes e x e y puderem permanecer vazios.
+- Considere a mensagem atual integralmente, inclusive
+  classificacoes e mapeamentos fornecidos pelo usuario.
+- Nao solicite amostras brutas quando os requisitos
+  explicitos e as evidencias disponiveis forem suficientes.
 - Preserve os requisitos tecnicos informados pelo usuario.
 - Nao invente valores, identificadores ou mapeamentos.
 - Nao use exemplos do contexto de dominio como defaults.
@@ -1721,6 +1774,24 @@ Utilize somente as ferramentas declaradas em nodes_tools.
 Comece pelo inventario quando ainda nao conhecer as fontes.
 
 Use inspect_source para descobrir a estrutura dos arquivos.
+
+Quando categorical_columns estiver presente, examine os
+valores distintos, frequencias e lacunas das colunas.
+
+Esse resumo e uma evidencia deterministica das categorias
+observadas, nao uma autorizacao para atribuir significado
+tecnico ou inventar classificacoes.
+
+A ausencia de uma coluna no resumo nao comprova que ela
+nao seja categorica. A selecao utiliza uma heuristica.
+
+Use as classificacoes explicitamente fornecidas pelo
+usuario mesmo quando raw_values_allowed=false.
+
+Nao solicite autorizacao para dados brutos se a tarefa
+puder ser resolvida com as informacoes ja fornecidas.
+
+Nao tente contornar raw_values_allowed.
 
 Use profile_column para investigar cardinalidade,
 duplicidades e valores ausentes.
@@ -1829,6 +1900,56 @@ REGRAS DO MAPEAMENTO
 - decimal_separator e source_crs podem ser informados
   quando necessarios e sustentados por evidencias.
 - constants deve conter somente valores autorizados.
+- Para inventarios homogeneos, utilize constants quando
+  todos os registros possuirem o mesmo valor autorizado.
+- Para inventarios heterogeneos, utilize value_maps
+  para classificar registros conforme uma coluna original.
+- value_maps pertence a cada objeto de sources.
+- Cada entrada de value_maps possui column e values.
+- column identifica o nome exato da coluna original.
+- values associa cada categoria original ao valor canonico
+  explicitamente autorizado pelo usuario.
+- Nao utilize o mesmo campo canonico simultaneamente em
+  columns, constants e value_maps.
+- Nao utilize value_maps para site_id.
+- Nao invente categorias nem classificacoes.
+- Nao utilize categorias desconhecidas como defaults.
+- Preserve todas as categorias relevantes.
+- Uma categoria ausente ou desconhecida deve ser tratada
+  como pendencia, nunca descartada silenciosamente.
+
+Exemplo exclusivamente estrutural de value_maps:
+
+{
+  "value_maps": {
+    "device_profile": {
+      "column": "COLUNA_CATEGORIA",
+      "values": {
+        "CATEGORIA_A": "perfil_a",
+        "CATEGORIA_B": "perfil_b"
+      }
+    },
+    "kind": {
+      "column": "COLUNA_CATEGORIA",
+      "values": {
+        "CATEGORIA_A": "leaf",
+        "CATEGORIA_B": "cell"
+      }
+    },
+    "rank": {
+      "column": "COLUNA_CATEGORIA",
+      "values": {
+        "CATEGORIA_A": "inf",
+        "CATEGORIA_B": 0.0
+      }
+    }
+  }
+}
+
+Os nomes e valores desse exemplo nao sao defaults.
+A mesma tecnica pode ser aplicada a connected e can_route.
+Use os valores efetivamente autorizados pelo usuario.
+
 - Para rank infinito, use a string "inf" no JSON.
 - Nao invente CRS, alturas, perfis ou estados de conexao.
 - Nao utilize codigo, formulas executaveis ou filtros.
@@ -1844,7 +1965,7 @@ antes de propor o mapeamento.
 
 Retorne exatamente um objeto JSON valido.
 Nao retorne Markdown.
-""".strip()) + '\n\nQuando receber uma evidencia mapping_validation, analise o diagnostico e corrija a proposta rejeitada. Nao repita um mapeamento rejeitado sem alteracoes. Nao invente parametros tecnicos. Solicite esclarecimento humano quando necessario.'
+""".strip()) + '\n\nQuando receber uma evidencia mapping_validation, analise o diagnostico e corrija a proposta rejeitada. Nao repita um mapeamento rejeitado sem alteracoes. Nao invente parametros tecnicos. Solicite esclarecimento humano quando necessario.') + '\n\nGENERATED_SITE_ID_CONTRACT\n\nGERACAO DETERMINISTICA DE IDENTIFICADORES\n\nO compilador generico suporta identificadores site_id\ngerados deterministicamente para fontes que nao possuem\numa coluna de identificacao adequada.\n\nA exigencia de mapeamento direto de site_id possui esta\nexcecao explicita: generated.site_id.\n\nCada fonte pode conter a propriedade opcional generated,\ncom a seguinte estrutura declarativa:\n\n{\n  "generated": {\n    "site_id": {\n      "strategy": "sequence",\n      "prefix": "TORRE_",\n      "start": 1,\n      "width": 4\n    }\n  }\n}\n\nEste exemplo e apenas estrutural. Nao representa valores\npadrao nem parametros autorizados para o projeto atual.\n\nREGRAS OBRIGATORIAS:\n\n1. Preserve os identificadores originais quando existir\n   uma coluna adequada, inclusive zeros a esquerda.\n\n2. Investigue as colunas e, quando necessario, utilize\n   profile_column para avaliar uma possivel chave.\n\n3. Quando nao existir identificador adequado, proponha\n   uma regra generated.site_id e apresente-a ao usuario\n   para aprovacao.\n\n4. A estrategia suportada e sequence. Prefixo, inicio\n   e largura devem ser declarados explicitamente.\n\n5. O prefixo deve ser nao vazio e utilizar somente\n   caracteres ASCII permitidos pelo compilador.\n\n6. A largura deve ser um inteiro entre 1 e 12.\n   O inicio deve ser um inteiro nao negativo.\n\n7. Os identificadores sao gerados conforme a ordem\n   original dos registros de cada fonte.\n\n8. Utilize prefixos e intervalos que evitem colisoes\n   entre fontes e identificadores originais.\n\n9. Uma fonte com generated.site_id nao pode declarar\n   site_id simultaneamente em columns ou constants.\n\n10. generated suporta exclusivamente site_id.\n\n11. Identificadores gerados somente podem ser utilizados\n    com merge_mode igual a concat.\n\n12. Nunca utilize identificadores sequenciais artificiais\n    para associar registros de fontes complementares\n    por join_by_site_id.\n\n13. generated pode coexistir com columns, constants,\n    value_maps e source_crs para os demais campos.\n\n14. Nao gere identificadores aleatorios nem altere\n    os arquivos originais do diretorio data.\n\n15. A proposta deve preservar exatamente as 11 colunas\n    canonicas do nodes.csv.\n\n16. Apresente ao usuario as regras de identificacao,\n    os campos mapeados, os valores constantes e as\n    classificacoes condicionais de cada fonte.\n\n17. A compilacao experimental deve validar a proposta\n    completa antes da aprovacao humana.\n\n18. Nenhum nodes.csv definitivo deve ser publicado\n    sem a confirmacao explicita do mapeamento.\n\n19. A geracao de identificadores nao autoriza inferir\n    alturas, CRS, perfis, tipos ou parametros tecnicos\n    ausentes.\n\n20. Se houver colisoes ou estouro da sequencia,\n    revise a proposta sem descartar registros.\n\nO compilador deterministico e a autoridade final sobre\na validade da regra. O agente propoe o mapeamento;\no compilador executa e valida a transformacao.\n'
 
     def _append_nodes_evidence(
         self,
@@ -1872,12 +1993,117 @@ Nao retorne Markdown.
 
         self._nodes_tool_evidence = candidate
 
+    @staticmethod
+    def _classify_nodes_response_error(
+        exc: Exception,
+    ) -> tuple[str, str]:
+
+        # Classificacao local. Nunca transmite a mensagem
+        # original da excecao para a LLM ou para a interface.
+
+        detail = str(exc).casefold()
+
+        if any(token in detail for token in (
+            "duplicad",
+            "duplicate",
+            "identic",
+            "identical",
+        )):
+            return (
+                "duplicate_action",
+                "Elimine chamadas de investigacao duplicadas.",
+            )
+
+        if any(token in detail for token in (
+            "json",
+            "decode",
+            "malform",
+            "parse",
+        )):
+            return (
+                "invalid_json",
+                "Retorne um unico objeto JSON sintaticamente valido, "
+                "sem Markdown, comentarios ou objetos concatenados.",
+            )
+
+        if any(token in detail for token in (
+            "argument",
+            "parameter",
+            "parametro",
+        )):
+            return (
+                "invalid_arguments",
+                "Consulte nodes_tools no contexto atual e utilize "
+                "somente os argumentos declarados para cada ferramenta.",
+            )
+
+        if any(token in detail for token in (
+            "limit",
+            "excess",
+            "maximum",
+            "maximo",
+        )):
+            return (
+                "action_limit",
+                "Reduza a quantidade de chamadas no lote e "
+                "respeite os limites do protocolo NODES.",
+            )
+
+        if any(token in detail for token in (
+            "mistur",
+            "mixed",
+            "multiple",
+            "multipl",
+            "varias",
+        )):
+            return (
+                "incompatible_actions",
+                "Nao combine investigacoes, perguntas e propostas "
+                "na mesma resposta. Use uma unica acao.",
+            )
+
+        if any(token in detail for token in (
+            "tool",
+            "ferramenta",
+        )):
+            return (
+                "invalid_tool",
+                "Utilize exclusivamente as ferramentas declaradas "
+                "em nodes_tools no contexto atual.",
+            )
+
+        if any(token in detail for token in (
+            "action",
+            "acao",
+            "fase",
+            "phase",
+        )):
+            return (
+                "invalid_action",
+                "Escolha uma acao expressamente permitida "
+                "na fase NODES.",
+            )
+
+        return (
+            "invalid_response_contract",
+            "Revise integralmente o contrato de resposta NODES "
+            "e utilize exatamente a estrutura declarada.",
+        )
+
     def _request_nodes_model_with_recovery(
         self,
         message: str,
     ) -> dict[str, Any]:
 
+        import logging
+
+        logger = logging.getLogger(__name__)
+
         request_message = message
+
+        rejection_codes = []
+
+        self._nodes_last_response_rejections = []
 
         for attempt in range(3):
 
@@ -1893,8 +2119,8 @@ Nao retorne Markdown.
 
                 self._pending_exchange = None
 
-                # Nao repete erros de transporte, credenciais,
-                # respostas incompletas ou falhas da API.
+                # Preserva o comportamento original para
+                # falhas de transporte e respostas incompletas.
 
                 if str(exc).startswith((
                     "OpenAI request failed:",
@@ -1903,29 +2129,94 @@ Nao retorne Markdown.
 
                     raise
 
+                code, correction = (
+                    self._classify_nodes_response_error(exc)
+                )
+
+                rejection_codes.append(code)
+
+                diagnostic = {
+                    "attempt": attempt + 1,
+                    "code": code,
+                    "correction": correction,
+                }
+
+                self._nodes_last_response_rejections.append(
+                    diagnostic
+                )
+
+                logger.warning(
+                    "NODES response rejected: attempt=%d code=%s",
+                    attempt + 1,
+                    code,
+                )
+
                 if attempt == 2:
+
+                    summary = ", ".join(
+                        f"{index + 1}:{item}"
+                        for index, item
+                        in enumerate(rejection_codes)
+                    )
 
                     raise ScenarioAgentOpenAIError(
                         "Nao foi possivel obter uma resposta "
                         "NODES valida apos tres tentativas. "
                         "Nenhuma acao da resposta rejeitada "
-                        "foi executada."
+                        "foi executada. "
+                        f"Diagnosticos: {summary}."
                     ) from exc
 
                 request_message = (
                     message
-                    + "\n\n"
-                    + "CORRECAO DO PROTOCOLO DE RESPOSTA:\n"
+                    + "\\n\\n"
+                    + "CORRECAO DO PROTOCOLO DE RESPOSTA:\\n"
                     + "A resposta anterior foi rejeitada. "
                     + "Retorne exatamente um objeto JSON valido. "
                     + "Para varias investigacoes, utilize "
                     + "inspect_nodes_sources com calls. "
-                    + "Nao misture investigacoes com perguntas "
-                    + "ou propostas de mapeamento. "
+                    + "Prefira uma resposta exclusivamente "
+                    + "de investigacao ou uma unica conclusao. "
+                    + "Conclusoes acompanhadas de investigacoes "
+                    + "serao descartadas e deverao ser reformuladas. "
                     + "Nao repita chamadas identicas. "
                     + "Nao execute nem proponha acoes "
                     + "fora da fase NODES."
+                    + "\\n\\n"
+                    + "DIAGNOSTICO DA REJEICAO:\\n"
+                    + code
+                    + "\\n"
+                    + correction
                 )
+
+    def _authorize_nodes_raw_values(
+        self,
+        message: str,
+    ) -> bool:
+        """Reconhece autorizacao explicita na sessao NODES."""
+
+        if self.phase != self.PHASE_NODES:
+            return False
+
+        if not isinstance(message, str):
+            return False
+
+        normalized = " ".join(
+            message.strip().casefold().split()
+        ).rstrip(".")
+
+        authorization = (
+            "autorizo o envio dos valores originais "
+            "das fontes deste projeto para a llm"
+        )
+
+        if normalized != authorization:
+            return False
+
+        self.nodes_allow_raw_values = True
+
+        return True
+
 
     def _chat_nodes(
         self,
@@ -1938,6 +2229,28 @@ Nao retorne Markdown.
         if self._prepare_nodes_and_activate_scenario():
 
             return self.chat(message)
+
+        if self._authorize_nodes_raw_values(message):
+
+            # Uma nova autorizacao nao aprova propostas
+            # de mapeamento anteriormente apresentadas.
+            self.pending_nodes_mapping = None
+            self.pending_question = None
+
+            return {
+                "action": "ask_user",
+                "question": (
+                    "Autorizacao registrada nesta sessao. "
+                    "Os valores originais das fontes deste "
+                    "projeto poderao ser investigados e "
+                    "enviados a LLM pelas ferramentas "
+                    "autorizadas. "
+                    "Envie a solicitacao de investigacao."
+                ),
+                "fields": [],
+                "phase": self.PHASE_NODES,
+                "nodes_ready": False,
+            }
 
         normalized = self._normalize_confirmation_text(
             message
@@ -2166,6 +2479,22 @@ Nao retorne Markdown.
                     }
 
                 self._append_nodes_evidence(evidence)
+
+            request_message = (
+                message
+                + "\n\n"
+                + "RETORNO INTERNO DA INVESTIGACAO:\n"
+                + "As chamadas de investigacao foram processadas. "
+                + "Consulte as novas evidencias no contexto atual. "
+                + "Reavalie as conclusoes anteriores. "
+                + "Se forem necessarias outras investigacoes, "
+                + "retorne inspect_nodes_sources. "
+                + "Caso contrario, retorne somente ask_user "
+                + "ou propose_nodes_mapping. "
+                + "Nao repita chamadas ja respondidas. "
+                + "Nao invente informacoes ausentes. "
+                + "Nenhuma proposta constitui aprovacao."
+            )
 
         question = (
             "A investigacao atingiu o limite desta rodada. "

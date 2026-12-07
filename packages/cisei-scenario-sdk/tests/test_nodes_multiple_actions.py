@@ -90,15 +90,49 @@ class TestNodesMultipleActions(unittest.TestCase):
             action,
         )
 
-    def test_nm05_mixed_actions_rejected(self):
+    def test_nm05_mixed_actions_deferred(self):
+        import json
 
-        self.reject(
-            json.dumps(self.action())
-            + json.dumps({
-                "action": "ask_user",
-                "question": "Confirma?",
-            })
+        from cisei_scenario_sdk.scenario_agent_openai import (
+            ScenarioAgentOpenAI,
         )
+
+        agent = ScenarioAgentOpenAI.__new__(
+            ScenarioAgentOpenAI
+        )
+
+        investigation = {
+            "action": "inspect_nodes_source",
+            "tool": "list_sources",
+            "arguments": {},
+        }
+
+        question = {
+            "action": "ask_user",
+            "question": "Pergunta prematura",
+            "fields": [],
+        }
+
+        result = agent._decode_nodes_response(
+            json.dumps(investigation)
+            + json.dumps(question)
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "action": "inspect_nodes_sources",
+                "calls": [
+                    {
+                        "tool": "list_sources",
+                        "arguments": {},
+                    }
+                ],
+            },
+        )
+
+        self.assertNotIn("question", result)
+        self.assertNotIn("fields", result)
 
     def test_nm06_multiple_proposals_rejected(self):
 

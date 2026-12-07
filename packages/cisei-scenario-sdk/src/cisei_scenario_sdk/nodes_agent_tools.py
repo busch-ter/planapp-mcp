@@ -44,6 +44,9 @@ class NodesAgentTools:
     MAX_SAMPLE_ROWS = 20
     MAX_SAMPLE_CHARS = 500
     MAX_PROFILE_VALUES = 20
+
+    MAX_CATEGORY_CHARS = 80
+    MAX_CATEGORY_COLUMNS = 20
     MAX_SCAN_ROWS = 1_000_000
     MAX_COLUMNS = 512
 
@@ -406,14 +409,36 @@ class NodesAgentTools:
 
             yield index, row
 
+    @staticmethod
+    def _is_numeric_category(value: str) -> bool:
+        """Identifica valores numericos sem converter identificadores."""
+
+        candidate = value.strip()
+
+        try:
+            float(candidate.replace(",", "."))
+            return True
+        except (ValueError, OverflowError):
+            return False
+
     def inspect_source(
         self,
         filename: str,
         *,
         encoding: str | None = None,
         delimiter: str | None = None,
+        include_categories: bool = False,
     ) -> dict[str, Any]:
-        """Identifica estrutura e quantidade de registros."""
+        """Inspeciona estrutura e, opcionalmente, categorias.
+
+        O resumo categorico e deterministico, limitado e somente leitura.
+        A divulgacao ao LLM depende da politica de autorizacao externa.
+        """
+
+        if not isinstance(include_categories, bool):
+            raise NodesAgentToolsError(
+                "include_categories deve ser booleano."
+            )
 
         with self._open_table(
             filename,
@@ -423,14 +448,122 @@ class NodesAgentTools:
 
             count = 0
 
-            for _, _row in self._iter_rows(reader):
+            candidates = (
+                {
+                    name: Counter()
+                    for name in metadata["columns"]
+                }
+                if include_categories
+                else {}
+            )
+
+            missing = {
+                name: 0
+                for name in candidates
+            }
+
+            for _, row in self._iter_rows(reader):
+
                 count += 1
 
-            return {
+                if not include_categories:
+                    continue
+
+                for name in tuple(candidates):
+
+                    value = row[name].strip()
+
+                    if not value:
+                        missing[name] += 1
+                        continue
+
+                    if (
+                        len(value) > self.MAX_CATEGORY_CHARS
+                        or self._is_numeric_category(value)
+                        or not all(
+                            char.isprintable()
+                            for char in value
+                        )
+                    ):
+                        del candidates[name]
+                        continue
+
+                    counts = candidates[name]
+
+                    if (
+                        value not in counts
+                        and len(counts)
+                        >= self.MAX_PROFILE_VALUES
+                    ):
+                        del candidates[name]
+                        continue
+
+                    counts[value] += 1
+
+            result = {
                 **metadata,
                 "row_count": count,
                 "scan_complete": True,
             }
+
+            if not include_categories:
+                return result
+
+            categorical = {}
+
+            for name, counts in candidates.items():
+
+                nonempty = sum(counts.values())
+
+                if not nonempty:
+                    continue
+
+                # Nao divulgar automaticamente colunas
+                # compostas exclusivamente por valores unicos.
+                if len(counts) == nonempty:
+                    continue
+
+                categorical[name] = {
+                    "distinct_count": len(counts),
+                    "missing_count": missing[name],
+                    "nonempty_count": nonempty,
+                    "complete": True,
+                    "values": dict(sorted(counts.items())),
+                }
+
+            eligible_count = len(categorical)
+
+            selected = dict(
+                list(categorical.items())[
+                    :self.MAX_CATEGORY_COLUMNS
+                ]
+            )
+
+            result["categorical_columns"] = selected
+
+            result["categorical_summary"] = {
+                "heuristic": True,
+                "scan_complete": True,
+                "eligible_column_count": eligible_count,
+                "included_column_count": len(selected),
+                "omitted_column_count": (
+                    len(metadata["columns"]) - len(selected)
+                ),
+                "truncated": (
+                    eligible_count > len(selected)
+                ),
+                "max_distinct_values": (
+                    self.MAX_PROFILE_VALUES
+                ),
+                "max_value_chars": (
+                    self.MAX_CATEGORY_CHARS
+                ),
+                "max_columns": (
+                    self.MAX_CATEGORY_COLUMNS
+                ),
+            }
+
+            return result
 
     def sample_rows(
         self,

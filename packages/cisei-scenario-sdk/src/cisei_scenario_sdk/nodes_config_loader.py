@@ -159,6 +159,8 @@ def load_generic_config(config_path):
         "source_crs",
         "columns",
         "constants",
+        "value_maps",
+        "generated",
     }
 
     required_source = {
@@ -258,6 +260,26 @@ def load_generic_config(config_path):
                 "tabela invalida."
             )
 
+        value_maps = raw.get("value_maps", {})
+
+        if not isinstance(value_maps, dict):
+            raise GenericSourceError(
+                f"{prefix}.value_maps: tabela invalida."
+            )
+
+        generated = raw.get("generated", {})
+
+        if not isinstance(generated, dict):
+            raise GenericSourceError(
+                f"{prefix}.generated: tabela invalida."
+            )
+
+        if generated and merge_mode != "concat":
+            raise GenericSourceError(
+                f"{prefix}: identificadores gerados "
+                "exigem merge_mode=concat."
+            )
+
         source_crs = raw.get("source_crs")
 
         if source_crs is not None:
@@ -287,6 +309,8 @@ def load_generic_config(config_path):
             delimiter=raw["delimiter"],
             columns=dict(columns),
             constants=dict(constants),
+            value_maps=dict(value_maps),
+            generated=dict(generated),
             source_crs=source_crs,
             decimal_separator=decimal_separator,
         )

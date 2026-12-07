@@ -323,7 +323,9 @@ class ScenarioProjectEvidence:
             definition(
                 "inspect_source",
                 "Identifica colunas, formato e quantidade "
-                "de registros de uma fonte.",
+                "de registros de uma fonte. Quando autorizado "
+                "pela aplicacao, inclui categorias textuais "
+                "de baixa cardinalidade e suas frequencias.",
                 source_properties(),
                 ["filename"],
             ),
@@ -545,7 +547,14 @@ class ScenarioProjectEvidence:
                 "autorizacao da aplicacao."
             )
 
-        result = handlers[name](**arguments)
+        execution_arguments = dict(arguments)
+
+        if name == "inspect_source":
+            execution_arguments["include_categories"] = (
+                allow_raw_values is True
+            )
+
+        result = handlers[name](**execution_arguments)
 
         if allow_raw_values is not True:
 
@@ -554,6 +563,8 @@ class ScenarioProjectEvidence:
 
             for key in (
                 "frequent_values",
+                "categorical_columns",
+                "categorical_summary",
                 "left_only_examples",
                 "right_only_examples",
                 "samples",

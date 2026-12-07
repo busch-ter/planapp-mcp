@@ -41,8 +41,15 @@ class SharedValidationTests(unittest.TestCase):
         self.builder = Mock()
         self.builder.generate_toml.return_value = self.text
 
+        self.scenario_agent = Mock()
+        self.scenario_agent.generate_toml.return_value = self.text
+
         self.state = SimpleNamespace(
-            agent=SimpleNamespace(scenario=self.builder),
+            agent=SimpleNamespace(scenario=self.scenario_agent),
+            conversation_session=SimpleNamespace(
+                builder=self.builder,
+                confirm=Mock(),
+            ),
             compiler=Mock(),
             project_root=self.root,
             nodes_path=self.root / "nodes.csv",
@@ -147,6 +154,7 @@ class SharedValidationTests(unittest.TestCase):
         )
 
         self.assertEqual(self.status, before)
+        self.scenario_agent.generate_toml.assert_not_called()
         self.mocks["chat"].assert_not_called()
         self.assert_no_remote()
         self.assertFalse(self.state.scenario_path.exists())
@@ -174,23 +182,24 @@ class SharedValidationTests(unittest.TestCase):
         self.assertFalse(self.state.scenario_path.exists())
 
     def test_SV04_confirmation_after_local_approval(self):
-        def confirm_chat(state, message):
-            self.assertEqual(message, "Confirmo o cenário.")
-
+        def confirm_session():
             self.mocks[
                 "validate_project"
             ].assert_called_once()
 
             self.status["confirmed"] = True
 
-            return {"action": "confirm"}
-
-        self.mocks["chat"].side_effect = confirm_chat
+        self.state.conversation_session.confirm.side_effect = (
+            confirm_session
+        )
 
         result = workflow.confirm(self.state)
 
         self.assertEqual(result["action"], "confirm")
+        self.assertTrue(result["confirmation_succeeded"])
         self.assertTrue(self.status["confirmed"])
+        self.state.conversation_session.confirm.assert_called_once_with()
+        self.mocks["chat"].assert_not_called()
         self.assert_no_remote()
         self.assertFalse(self.state.scenario_path.exists())
 
@@ -213,6 +222,7 @@ class SharedValidationTests(unittest.TestCase):
             self.generate()
 
         self.builder.generate_toml.assert_not_called()
+        self.scenario_agent.generate_toml.assert_not_called()
         self.assert_no_remote()
 
     def test_SV07_inventory_rechecked_at_generation(self):
@@ -316,6 +326,55 @@ class SharedValidationTests(unittest.TestCase):
         )
 
         self.assertFalse(self.state.scenario_path.exists())
+        self.assert_no_remote()
+
+
+    def test_SV13_confirmation_does_not_call_llm(self):
+        before = self.state.nodes_path.read_bytes()
+
+        def confirm_session():
+            self.status["confirmed"] = True
+
+        self.state.conversation_session.confirm.side_effect = (
+            confirm_session
+        )
+
+        result = workflow.confirm(self.state)
+
+        self.assertEqual(result["action"], "confirm")
+        self.assertTrue(result["confirmation_succeeded"])
+
+        self.mocks["chat"].assert_not_called()
+        self.assert_no_remote()
+
+        self.scenario_agent.generate_toml.assert_not_called()
+
+        self.assertEqual(
+            self.state.nodes_path.read_bytes(),
+            before,
+        )
+
+        self.assertFalse(self.state.scenario_path.exists())
+
+    def test_SV14_unconfirmed_session_rejected(self):
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "não confirmou",
+        ):
+            workflow.confirm(self.state)
+
+        self.mocks["chat"].assert_not_called()
+        self.assert_no_remote()
+        self.assertFalse(self.state.scenario_path.exists())
+
+    def test_SV15_invalid_scenario_never_confirmed(self):
+        self.reject_local()
+
+        with self.assertRaises(ValueError):
+            workflow.confirm(self.state)
+
+        self.state.conversation_session.confirm.assert_not_called()
+        self.mocks["chat"].assert_not_called()
         self.assert_no_remote()
 
 

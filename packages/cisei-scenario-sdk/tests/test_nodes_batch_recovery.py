@@ -135,19 +135,49 @@ class NodesBatchRecoveryTests(unittest.TestCase):
 
         self.assertEqual(result["calls"], [a, b])
 
-    def test_NB06_mixed_question_rejected(self):
+    def test_NB06_mixed_question_deferred(self):
+        import json
 
-        with self.assertRaises(
-            ScenarioAgentOpenAIError
-        ):
+        from cisei_scenario_sdk.scenario_agent_openai import (
+            ScenarioAgentOpenAI,
+        )
 
-            self.decode(
-                self.batch([self.call("a.csv")]),
-                {
-                    "action": "ask_user",
-                    "question": "Confirma?",
-                },
-            )
+        agent = ScenarioAgentOpenAI.__new__(
+            ScenarioAgentOpenAI
+        )
+
+        investigation = {
+            "action": "inspect_nodes_source",
+            "tool": "list_sources",
+            "arguments": {},
+        }
+
+        question = {
+            "action": "ask_user",
+            "question": "Pergunta prematura",
+            "fields": [],
+        }
+
+        result = agent._decode_nodes_response(
+            json.dumps(investigation)
+            + json.dumps(question)
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "action": "inspect_nodes_sources",
+                "calls": [
+                    {
+                        "tool": "list_sources",
+                        "arguments": {},
+                    }
+                ],
+            },
+        )
+
+        self.assertNotIn("question", result)
+        self.assertNotIn("fields", result)
 
     def test_NB07_invalid_second_batch(self):
 

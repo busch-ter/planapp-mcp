@@ -54,6 +54,14 @@ class GenericSourceConfig:
     source_crs: str | None = None
     decimal_separator: str = "."
 
+    value_maps: dict[str, Any] = field(
+        default_factory=dict
+    )
+
+    generated: dict[str, Any] = field(
+        default_factory=dict
+    )
+
 
 @dataclass(frozen=True)
 class GenericConfig:
@@ -125,13 +133,214 @@ def _validate_config(
                 f"Constante invalida: {target}"
             )
 
-    if "site_id" not in mapped:
+    if not isinstance(config.value_maps, dict):
         raise GenericSourceError(
-            "site_id deve ser associado "
-            "a uma coluna da fonte."
+            "value_maps deve ser uma tabela."
         )
 
-    available = mapped | constants
+    conditional = set(config.value_maps)
+
+    unknown = conditional - CANONICAL_COLUMNS
+
+    if unknown:
+        raise GenericSourceError(
+            f"Campos condicionais desconhecidos: "
+            f"{sorted(unknown)}"
+        )
+
+    if "site_id" in conditional:
+        raise GenericSourceError(
+            "site_id nao pode ser definido por value_maps."
+        )
+
+    overlap = conditional & (mapped | constants)
+
+    if overlap:
+        raise GenericSourceError(
+            "Campos condicionais tambem definidos "
+            f"em columns ou constants: {sorted(overlap)}"
+        )
+
+    for target, rule in config.value_maps.items():
+
+        if not isinstance(rule, dict):
+            raise GenericSourceError(
+                f"Regra condicional invalida: {target}"
+            )
+
+        if set(rule) != {"column", "values"}:
+            raise GenericSourceError(
+                f"value_maps.{target} exige "
+                "exatamente column e values."
+            )
+
+        column = rule["column"]
+        values = rule["values"]
+
+        if (
+            not isinstance(column, str)
+            or not column.strip()
+        ):
+            raise GenericSourceError(
+                f"Coluna condicional invalida: {target}"
+            )
+
+        if not isinstance(values, dict) or not values:
+            raise GenericSourceError(
+                f"Categorias ausentes: {target}"
+            )
+
+        for category, value in values.items():
+
+            if (
+                not isinstance(category, str)
+                or not category.strip()
+                or category != category.strip()
+            ):
+                raise GenericSourceError(
+                    f"Categoria invalida: {target}"
+                )
+
+            if not isinstance(
+                value, (str, int, float, bool)
+            ):
+                raise GenericSourceError(
+                    f"Valor condicional invalido: {target}"
+                )
+
+            if isinstance(value, str) and not value.strip():
+                raise GenericSourceError(
+                    f"Valor condicional vazio: {target}"
+                )
+
+            if target in (
+                "lat", "lon", "x", "y",
+                "mount_height_m", "rank",
+            ):
+                _number(
+                    value,
+                    target,
+                    config.decimal_separator,
+                )
+
+            elif target in ("connected", "can_route"):
+                if str(value).strip().lower() not in (
+                    "true", "false"
+                ):
+                    raise GenericSourceError(
+                        f"Valor booleano invalido: {target}"
+                    )
+
+            elif target == "kind":
+                if str(value).strip().lower() not in (
+                    "leaf", "cell"
+                ):
+                    raise GenericSourceError(
+                        "kind condicional invalido."
+                    )
+
+            elif target == "device_profile":
+                if not isinstance(value, str):
+                    raise GenericSourceError(
+                        "device_profile deve ser texto."
+                    )
+
+    if not isinstance(config.generated, dict):
+        raise GenericSourceError(
+            "generated deve ser uma tabela."
+        )
+
+    generated = set(config.generated)
+
+    if generated - {"site_id"}:
+        raise GenericSourceError(
+            "Somente site_id pode ser gerado."
+        )
+
+    overlap = generated & (
+        mapped | constants | conditional
+    )
+
+    if overlap:
+        raise GenericSourceError(
+            "Campos gerados tambem definidos em "
+            "columns, constants ou value_maps."
+        )
+
+    if "site_id" in generated:
+
+        rule = config.generated["site_id"]
+
+        if not isinstance(rule, dict):
+            raise GenericSourceError(
+                "generated.site_id deve ser uma tabela."
+            )
+
+        if set(rule) != {
+            "strategy", "prefix", "start", "width"
+        }:
+            raise GenericSourceError(
+                "generated.site_id exige exatamente "
+                "strategy, prefix, start e width."
+            )
+
+        if rule["strategy"] != "sequence":
+            raise GenericSourceError(
+                "Estrategia de geracao nao suportada."
+            )
+
+        prefix = rule["prefix"]
+
+        if (
+            not isinstance(prefix, str)
+            or not prefix
+            or len(prefix) > 64
+            or not prefix.isascii()
+            or not all(
+                c.isalnum() or c in "_-"
+                for c in prefix
+            )
+        ):
+            raise GenericSourceError(
+                "Prefixo de site_id invalido."
+            )
+
+        start = rule["start"]
+        width = rule["width"]
+
+        if (
+            type(start) is not int
+            or not 0 <= start <= 999999999999
+        ):
+            raise GenericSourceError(
+                "Inicio da sequencia invalido."
+            )
+
+        if (
+            type(width) is not int
+            or not 1 <= width <= 12
+        ):
+            raise GenericSourceError(
+                "Largura da sequencia invalida."
+            )
+
+        if start >= 10 ** width:
+            raise GenericSourceError(
+                "Inicio excede a largura da sequencia."
+            )
+
+    if (
+        "site_id" not in mapped
+        and "site_id" not in generated
+    ):
+        raise GenericSourceError(
+            "site_id deve ser associado a uma coluna "
+            "ou possuir regra explicita de geracao."
+        )
+
+    available = (
+        mapped | constants | conditional | generated
+    )
 
     if config.source_crs:
 
@@ -374,14 +583,35 @@ def read_generic_source(
                 f"Cabecalhos duplicados: {config.file}"
             )
 
+        required_columns = dict(config.columns)
+
+        required_columns.update({
+            target: rule["column"]
+            for target, rule in config.value_maps.items()
+        })
+
         missing = (
-            set(config.columns.values())
+            set(required_columns.values())
             - set(headers)
         )
 
         if missing:
-            raise GenericSourceError(f"Colunas ausentes em {config.file}: "
-                f"{sorted(missing)}", diagnostic={'code': 'missing_source_columns', 'stage': 'source_reading', 'missing_column_count': len(missing), 'affected_fields': sorted((target for target, original in config.columns.items() if original in missing)), 'recoverable': True})
+            raise GenericSourceError(
+                f"Colunas ausentes em {config.file}: "
+                f"{sorted(missing)}",
+                diagnostic={
+                    "code": "missing_source_columns",
+                    "stage": "source_reading",
+                    "missing_column_count": len(missing),
+                    "affected_fields": sorted(
+                        target
+                        for target, original
+                        in required_columns.items()
+                        if original in missing
+                    ),
+                    "recoverable": True,
+                },
+            )
 
         for original in reader:
 
@@ -406,6 +636,52 @@ def read_generic_source(
             }
 
             row.update(config.constants)
+
+            if "site_id" in config.generated:
+
+                rule = config.generated["site_id"]
+                number = rule["start"] + len(rows)
+                width = rule["width"]
+
+                if number >= 10 ** width:
+                    raise GenericSourceError(
+                        f"{config.file}:{line}: "
+                        "sequencia de site_id esgotada.",
+                        diagnostic={
+                            "code": "site_id_sequence_overflow",
+                            "stage": "source_reading",
+                            "field": "site_id",
+                            "recoverable": True,
+                        },
+                    )
+
+                row["site_id"] = (
+                    f"{rule['prefix']}{number:0{width}d}"
+                )
+
+            for target, rule in config.value_maps.items():
+
+                category = original[
+                    rule["column"]
+                ].strip()
+
+                values = rule["values"]
+
+                if category not in values:
+                    raise GenericSourceError(
+                        f"{config.file}:{line}: "
+                        f"categoria sem mapeamento em "
+                        f"{rule['column']!r}: "
+                        f"{category!r}; campo={target!r}.",
+                        diagnostic={
+                            "code": "unmapped_category",
+                            "stage": "source_reading",
+                            "field": target,
+                            "recoverable": True,
+                        },
+                    )
+
+                row[target] = values[category]
 
             try:
                 row = _normalize_row(
@@ -452,6 +728,14 @@ def read_generic_sources(
         raise GenericSourceError(
             f"Modo de consolidacao invalido: "
             f"{config.merge_mode}"
+        )
+
+    if (
+        config.merge_mode == "join_by_site_id"
+        and any(source.generated for source in config.sources)
+    ):
+        raise GenericSourceError(
+            "Identificadores gerados exigem merge_mode=concat."
         )
 
     batches = []
@@ -715,10 +999,43 @@ def consolidate_generic_sources(
 
     if merge_mode == "concat":
 
-        return [
-            row
-            for _, rows in sources
-            for row in rows
-        ]
+        result = []
+        seen_ids = set()
+
+        for source_name, rows in sources:
+
+            for row in rows:
+
+                raw_id = row.get("site_id")
+
+                if _is_missing(raw_id):
+                    raise GenericSourceError(
+                        f"{source_name}: site_id ausente.",
+                        diagnostic={
+                            "code": "missing_site_id",
+                            "stage": "source_consolidation",
+                            "field": "site_id",
+                            "recoverable": True,
+                        },
+                    )
+
+                site_id = str(raw_id).strip()
+
+                if site_id in seen_ids:
+                    raise GenericSourceError(
+                        f"{source_name}: site_id duplicado: "
+                        f"{site_id}",
+                        diagnostic={
+                            "code": "duplicate_site_id",
+                            "stage": "source_consolidation",
+                            "field": "site_id",
+                            "recoverable": True,
+                        },
+                    )
+
+                seen_ids.add(site_id)
+                result.append(row)
+
+        return result
 
     raise GenericSourceError(f"Modo de consolidacao invalido: {merge_mode}", diagnostic={'code': 'invalid_merge_mode', 'stage': 'source_consolidation', 'recoverable': True})
