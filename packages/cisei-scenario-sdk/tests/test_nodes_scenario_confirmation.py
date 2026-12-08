@@ -3,6 +3,7 @@
 import ast
 import inspect
 import unittest
+from cisei_scenario_sdk.i18n import Translator
 
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -20,6 +21,7 @@ from cisei_scenario_sdk.notebook_app import (
 class TestScenarioConfirmation(unittest.TestCase):
 
     def setUp(self):
+        self.translator = Translator('pt')
 
         self.response = {
             "action": "confirm",
@@ -212,7 +214,7 @@ class TestScenarioConfirmation(unittest.TestCase):
                 "nodes.csv",
             ):
 
-                workflow.confirm(self.state)
+                workflow.confirm(self.state, translator=self.translator)
 
             chat.assert_not_called()
 
@@ -251,9 +253,9 @@ class TestScenarioConfirmation(unittest.TestCase):
                 RuntimeError,
                 "não confirmou",
             ):
-                workflow.confirm(self.state)
+                workflow.confirm(self.state, translator=self.translator)
 
-            validate.assert_called_once_with(self.state)
+            validate.assert_called_once_with(self.state, translator=self.translator)
 
             self.state.conversation_session.confirm.assert_called_once_with()
 
@@ -294,13 +296,13 @@ class TestScenarioConfirmation(unittest.TestCase):
         ) as chat:
 
             def confirm_session():
-                validate.assert_called_once_with(self.state)
+                validate.assert_called_once_with(self.state, translator=self.translator)
 
             self.state.conversation_session.confirm.side_effect = (
                 confirm_session
             )
 
-            result = workflow.confirm(self.state)
+            result = workflow.confirm(self.state, translator=self.translator)
 
             self.state.conversation_session.confirm.assert_called_once_with()
 
@@ -335,11 +337,45 @@ class TestScenarioConfirmation(unittest.TestCase):
             node
             for node in ast.walk(tree)
             if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_response_text"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "self"
+        ]
+
+        self.assertGreaterEqual(len(calls), 2)
+
+        wrappers = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_response_text"
+        ]
+
+        self.assertEqual(len(wrappers), 1)
+
+        forwarded = [
+            node for node in ast.walk(wrappers[0])
+            if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "response_text"
         ]
 
-        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(len(forwarded), 1)
+
+        forwarded_keywords = {
+            item.arg: ast.unparse(item.value)
+            for item in forwarded[0].keywords
+        }
+
+        self.assertEqual(
+            forwarded_keywords.get("status"),
+            "status",
+        )
+
+        self.assertEqual(
+            forwarded_keywords.get("translator"),
+            "self.translator",
+        )
 
         for call in calls:
 

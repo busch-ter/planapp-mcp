@@ -96,7 +96,10 @@ class ScenarioAgentOpenAI:
         client: OpenAI | None = None,
         domain_context_provider: DomainContextProvider | None = None,
         domain_context_sections: tuple[str, ...] | None = None,
+        language: str = "pt",
     ):
+        self.set_language(language)
+
         project = normalize_project(project)
 
         if domain_context_sections is not None:
@@ -207,6 +210,12 @@ class ScenarioAgentOpenAI:
         if not isinstance(user_message, str):
             return False
     
+        if any(
+            char in user_message
+            for char in ('?', '¿', '"', '“', '”', '«', '»')
+        ):
+            return False
+
         value = cls._normalize_confirmation_text(user_message.strip())
     
         if not value:
@@ -217,7 +226,11 @@ class ScenarioAgentOpenAI:
         if re.search(
             r"\b(?:nao|nunca|cancele|cancelar|"
             r"alterar|mudar|corrigir|revisar|"
-            r"aguardar|esperar)\b",
+            r"aguardar|esperar|"
+            r"no|not|never|cancel|"
+            r"change|modify|correct|wait|"
+            r"nada|jamas|cambiar|modificar|"
+            r"corregir|cancela|cancele)\b",
             value,
         ):
             return False
@@ -249,7 +262,26 @@ class ScenarioAgentOpenAI:
             "approve this scenario",
             "i approve this scenario",
             "proceed with this scenario",
+            "finalize o cenario",
             "finalize the scenario",
+            "i confirm the current scenario",
+            "i approve the scenario",
+            "you may confirm the scenario",
+            "you may proceed with the scenario",
+            "you may finalize the scenario",
+
+            "yo confirmo",
+            "confirmo el escenario",
+            "yo confirmo el escenario",
+            "confirmo este escenario",
+            "confirmo el escenario actual",
+            "apruebo el escenario",
+            "yo apruebo el escenario",
+            "puede confirmar el escenario",
+            "puede continuar con el escenario",
+            "puede finalizar el escenario",
+            "finalice el escenario",
+            "finaliza el escenario",
         }
     
         if value in exact:
@@ -846,6 +878,89 @@ class ScenarioAgentOpenAI:
                 "nodes_csv": self._nodes_csv_summary(),
             }
 
+
+    @property
+    def language(self) -> str:
+        """Current language used for user-facing communication."""
+        return getattr(self, "_language", "pt")
+
+    def set_language(self, language: str) -> None:
+        """Change communication language without resetting the session."""
+        from .i18n import normalize_language
+
+        self._language = normalize_language(language)
+
+
+    def _localized_commands(self) -> dict[str, str]:
+        commands = {
+            "pt": {
+                "mapping": "Confirmo o mapeamento do nodes.csv",
+                "scenario": "Confirmo o cenário",
+                "finalize": "Finalize o cenário",
+                "raw_values": (
+                    "Autorizo o envio dos valores originais "
+                    "das fontes deste projeto para a LLM"
+                ),
+            },
+            "en": {
+                "mapping": "I confirm the nodes.csv mapping",
+                "scenario": "I confirm the scenario",
+                "finalize": "Finalize the scenario",
+                "raw_values": (
+                    "I authorize sending the original values "
+                    "from this project's sources to the LLM"
+                ),
+            },
+            "es": {
+                "mapping": "Confirmo el mapeo de nodes.csv",
+                "scenario": "Confirmo el escenario",
+                "finalize": "Finalice el escenario",
+                "raw_values": (
+                    "Autorizo el envío de los valores originales "
+                    "de las fuentes de este proyecto al LLM"
+                ),
+            },
+        }
+
+        return commands[self.language]
+
+    def _communication_language_prompt(self) -> str:
+        languages = {
+            "pt": "Portuguese (Brazil)",
+            "en": "English",
+            "es": "Spanish",
+        }
+
+        selected = languages[self.language]
+
+        return (
+            "COMMUNICATION LANGUAGE\n\n"
+            f"The selected communication language is {selected} "
+            f"(language code: {self.language}).\n"
+            "Use this language for all new natural-language text "
+            "intended for the user, including questions, explanations, "
+            "summaries and recommendations.\n"
+            "This preference applies to both NODES and SCENARIO phases, "
+            "regardless of the language of the current user message, "
+            "conversation history or domain documentation.\n"
+            "Do not translate JSON keys, action names, tool names, "
+            "canonical fields, technology identifiers, metric identifiers, "
+            "file names, paths, source column names, source categories, "
+            "device profiles or other technical identifiers.\n"
+            "Preserve all explicitly supplied technical values.\n"
+            "Interpret previous messages in their original languages. "
+            "Do not rewrite or discard conversation history.\n"
+            "When presenting deterministic command phrases, "
+            "use exactly the following commands for the selected language. "
+            "These commands do not override application authorization rules.\n"
+            + json.dumps(self._localized_commands(), ensure_ascii=False)
+            + "\n"
+
+            "The communication language does not change any authority, "
+            "validation, security, authorization or confirmation rule.\n"
+            "Return the JSON structure required by the current phase."
+        )
+
     def _system_prompt(self) -> str:
 
         if self.phase == self.PHASE_NODES:
@@ -904,6 +1019,56 @@ ACUMULAÇÃO
 - Uma resposta a uma pergunta pendente não equivale a confirmação do cenário,
   salvo se a mensagem confirmar explicitamente o cenário completo.
 
+SEPARAÇÃO SEMÂNTICA ENTRE NODES E SCENARIO
+
+- A fase NODES descreve e compila instâncias.
+- A fase SCENARIO define a configuração tecnológica.
+- Preserve os requisitos técnicos explícitos do usuário
+  independentemente da fase em que foram informados.
+- Interprete cada requisito segundo seu escopo original.
+- Não transforme constantes, mapeamentos ou valores
+  de linhas do nodes.csv em atributos de perfis.
+- Os campos rank, connected, can_route e mount_height_m
+  do inventário descrevem instâncias.
+- Não copie esses valores para perfis de dispositivos
+  sem um requisito explícito aplicável ao perfil.
+- Em particular, rank = inf de instâncias desconectadas
+  não autoriza definir devices.<id>.rank como inf.
+- Não converta rank infinito em zero.
+- Não copie strings "inf" para atributos numéricos.
+- Um device_profile presente no inventário estabelece
+  uma referência, não uma configuração tecnológica.
+- Defina os perfis referenciados com os requisitos
+  tecnológicos explicitamente fornecidos.
+- Não reutilize propostas de compilação do inventário
+  como ações de atualização do cenário.
+- Não interprete confirmação do mapeamento de NODES
+  como confirmação do cenário.
+- Use identificadores técnicos canônicos em minúsculas.
+- Preserve identificadores de sites, dispositivos,
+  interfaces, antenas e especificações de métricas.
+- Em caso de dúvida sobre o escopo de um requisito,
+  pergunte ao usuário antes de aplicá-lo.
+
+REMOÇÃO EXPLÍCITA DE ATRIBUTOS
+
+- update_scenario utiliza atualização incremental.
+- Omitir um atributo não remove seu valor anterior.
+- Para remover atributos, utilize a instrução $remove.
+- Cada caminho deve ser uma lista de identificadores.
+- Exemplo de remoção explícita:
+
+{"action":"update_scenario","updates":{"$remove":[["devices","lte_leaf","rank"]]}}
+
+- Utilize remoção somente quando autorizada pelo usuário.
+- Não utilize null, zero ou strings vazias para remover.
+- Não remova atributos não relacionados à solicitação.
+- Não utilize $remove para alterar instances ou nodes.csv.
+- Caminhos inexistentes são rejeitados.
+- A remoção invalida a confirmação anterior.
+- Não declare que um atributo foi removido antes
+  do resultado efetivo da aplicação.
+
 CONTRATO DO CENÁRIO
 - scenario.working_crs é obrigatório.
 - Interfaces exigem tech, freq_mhz, tx_power_dbm e antenna_id.
@@ -920,7 +1085,7 @@ AÇÕES
 
 COMUNICAÇÃO COM O USUÁRIO
 
-- Responda em linguagem natural, no idioma do usuário.
+- Responda em linguagem natural, no idioma de comunicação selecionado pela aplicação.
 - Diferencie requisitos conhecidos, parâmetros persistidos
   e decisões técnicas pendentes.
 - Explique o significado técnico dos parâmetros faltantes.
@@ -1042,6 +1207,7 @@ Retorne JSON válido apenas, sem Markdown.
 
             return {
                 "phase": self.PHASE_NODES,
+                "communication_language": self.language,
                 "scenario_state": self.scenario_state,
                 "explicit_requirements": (
                     self.explicit_requirements
@@ -1063,6 +1229,7 @@ Retorne JSON válido apenas, sem Markdown.
             }
 
         return {
+            "communication_language": self.language,
             "scenario_state": self.scenario_agent.conversation_state(),
             "scenario_snapshot": self.scenario_agent.snapshot(),
             "explicit_requirements": self.explicit_requirements,
@@ -1336,6 +1503,47 @@ Retorne JSON válido apenas, sem Markdown.
             "calls": validated,
         }
 
+
+    def _model_history(self):
+        if self.phase == self.PHASE_NODES:
+            return list(self.messages)
+
+        boundary = getattr(
+            self, "_nodes_history_boundary", 0
+        )
+
+        history = []
+
+        for index, message in enumerate(self.messages):
+            if index >= boundary:
+                history.append(message)
+                continue
+
+            if message.get("role") != "user":
+                continue
+
+            content = message.get("content")
+
+            if not isinstance(content, str):
+                continue
+
+            prefix = "MENSAGEM ATUAL DO USUÁRIO\n"
+            separator = "\n\nCONTEXTO ATUAL DA APLICAÇÃO\n"
+
+            if content.startswith(prefix):
+                content = content[len(prefix):]
+                content = content.split(separator, 1)[0]
+
+            content = content.strip()
+
+            if content:
+                history.append({
+                    "role": "user",
+                    "content": content,
+                })
+
+        return history
+
     def _request_model(self, user_message: str) -> dict[str, Any]:
         if not isinstance(user_message, str):
             raise TypeError("user_message must be a string")
@@ -1363,7 +1571,11 @@ Retorne JSON válido apenas, sem Markdown.
                 "role": "system",
                 "content": self._domain_context_prompt(domain_context),
             },
-            *self.messages,
+            {
+                "role": "system",
+                "content": self._communication_language_prompt(),
+            },
+            *self._model_history(),
             current_user_message,
         ]
 
@@ -1689,6 +1901,7 @@ Retorne JSON válido apenas, sem Markdown.
             self.project
         )
 
+        self._nodes_history_boundary = len(self.messages)
         self.phase = self.PHASE_SCENARIO
 
         self.nodes_preparation_error = None
@@ -2189,6 +2402,26 @@ Nao retorne Markdown.
                     + correction
                 )
 
+
+    @classmethod
+    def _is_explicit_nodes_confirmation(cls, message: str) -> bool:
+        """Recognize explicit mapping approval in PT, EN and ES."""
+
+        if not isinstance(message, str):
+            return False
+
+        # Questions and quoted phrases are not approvals.
+        if any(char in message for char in ('?', '¿', '"', '“', '”', "'")):
+            return False
+
+        normalized = cls._normalize_confirmation_text(message)
+
+        return normalized in {
+            "confirmo o mapeamento do nodes csv",
+            "i confirm the nodes csv mapping",
+            "confirmo el mapeo de nodes csv",
+        }
+
     def _authorize_nodes_raw_values(
         self,
         message: str,
@@ -2205,12 +2438,18 @@ Nao retorne Markdown.
             message.strip().casefold().split()
         ).rstrip(".")
 
-        authorization = (
+        authorizations = {
             "autorizo o envio dos valores originais "
-            "das fontes deste projeto para a llm"
-        )
+            "das fontes deste projeto para a llm",
 
-        if normalized != authorization:
+            "i authorize sending the original values "
+            "from this project's sources to the llm",
+
+            "autorizo el envío de los valores originales "
+            "de las fuentes de este proyecto al llm",
+        }
+
+        if normalized not in authorizations:
             return False
 
         self.nodes_allow_raw_values = True
@@ -2240,23 +2479,14 @@ Nao retorne Markdown.
             return {
                 "action": "ask_user",
                 "question": (
-                    "Autorizacao registrada nesta sessao. "
-                    "Os valores originais das fontes deste "
-                    "projeto poderao ser investigados e "
-                    "enviados a LLM pelas ferramentas "
-                    "autorizadas. "
-                    "Envie a solicitacao de investigacao."
+                    {'pt': 'Autorizacao registrada nesta sessao. Os valores originais das fontes deste projeto poderao ser investigados e enviados a LLM pelas ferramentas autorizadas. Envie a solicitacao de investigacao.', 'en': "Authorization registered for this session. Original values from this project's sources may be investigated and sent to the LLM through authorized tools. Send your investigation request.", 'es': 'Autorización registrada en esta sesión. Los valores originales de las fuentes de este proyecto podrán investigarse y enviarse al LLM mediante las herramientas autorizadas. Envíe su solicitud de investigación.'}[self.language]
                 ),
                 "fields": [],
                 "phase": self.PHASE_NODES,
                 "nodes_ready": False,
             }
 
-        normalized = self._normalize_confirmation_text(
-            message
-        )
-
-        if normalized == "confirmo o mapeamento do nodes csv":
+        if self._is_explicit_nodes_confirmation(message):
 
             return self._confirm_nodes_mapping(message)
 
@@ -2497,8 +2727,7 @@ Nao retorne Markdown.
             )
 
         question = (
-            "A investigacao atingiu o limite desta rodada. "
-            "Podemos continuar a analise das fontes?"
+            {'pt': 'A investigacao atingiu o limite desta rodada. Podemos continuar a analise das fontes?', 'en': 'The investigation reached the limit for this round. Shall we continue analyzing the sources?', 'es': 'La investigación alcanzó el límite de esta ronda. ¿Podemos continuar analizando las fuentes?'}[self.language]
         )
 
         self.pending_question = {
@@ -3230,10 +3459,7 @@ Nao retorne Markdown.
     ) -> dict[str, Any]:
         """Aplica somente uma proposta previamente validada."""
 
-        if (
-            self._normalize_confirmation_text(message)
-            != "confirmo o mapeamento do nodes csv"
-        ):
+        if not self._is_explicit_nodes_confirmation(message):
 
             raise ScenarioAgentOpenAIError(
                 "Confirmacao de mapeamento invalida."
@@ -3342,9 +3568,7 @@ Nao retorne Markdown.
             "config_path": str(config_path),
             "preview": proposal["preview"],
             "question": (
-                "nodes.csv construido e validado. "
-                "Podemos continuar a configuracao "
-                "tecnica do cenario."
+                {'pt': 'nodes.csv construido e validado. Podemos continuar a configuracao tecnica do cenario.', 'en': 'nodes.csv built and validated. We can continue with the technical configuration of the scenario.', 'es': 'nodes.csv construido y validado. Podemos continuar con la configuración técnica del escenario.'}[self.language]
             ),
         }
 
@@ -3365,6 +3589,7 @@ def create_scenario_agent_openai(
     model: str | None = None,
     domain_context_provider: DomainContextProvider | None = None,
     domain_context_sections: tuple[str, ...] | None = None,
+    language: str = "pt",
 ) -> ScenarioAgentOpenAI:
     project = ScenarioProject(project_path)
 
@@ -3373,6 +3598,7 @@ def create_scenario_agent_openai(
         model=model,
         domain_context_provider=domain_context_provider,
         domain_context_sections=domain_context_sections,
+        language=language,
     )
 
 

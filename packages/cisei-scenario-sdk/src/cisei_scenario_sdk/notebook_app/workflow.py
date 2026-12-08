@@ -59,15 +59,18 @@ def _coordinate_preview(state, parsed):
     }
 
 
-def _validate_local_text(state, text):
+def _validate_local_text(state, text, *, translator=None):
     """Valida TOML em memoria e inventario, sem acessar o SDK."""
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
 
     if not isinstance(text, str) or not text.strip():
-        raise RuntimeError("ScenarioBuilder não retornou TOML.")
+        raise RuntimeError(t("workflow.no_toml"))
 
     parsed = tomllib.loads(text)
 
-    diagnostic = validate_profiles(state, parsed)
+    diagnostic = validate_profiles(state, parsed, translator=t)
 
     report = validate_project(
         state.project_root,
@@ -89,7 +92,7 @@ def _validate_local_text(state, text):
             report["level1_ok"] = False
             report["errors"] = [
                 *(report.get("errors") or []),
-                f"Validação cartográfica: {exc}",
+                t("workflow.coordinate_validation") + str(exc),
             ]
             report["coordinate_validation"] = {
                 "coordinates_resolvable": False,
@@ -99,35 +102,41 @@ def _validate_local_text(state, text):
     return diagnostic, report
 
 
-def _require_local_approval(diagnostic, report):
+def _require_local_approval(diagnostic, report, *, translator=None):
     """Bloqueia operações quando a validação local falhar."""
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
 
     missing = diagnostic["profiles_without_device_definition"]
 
     if missing:
         raise ValueError(
-            "Perfis sem definição: " + ", ".join(missing)
+            t("workflow.undefined_profiles") + ", ".join(missing)
         )
 
     if report.get("level1_ok") is not True:
         raise ValueError(
-            "Validação local reprovada: "
+            t("workflow.local_rejected")
             + "; ".join(map(str, report.get("errors", [])))
         )
 
 
-def confirm(state):
+def confirm(state, *, translator=None):
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
     status = conversation_state(state)
 
     if status.get("nodes_ready") is not True:
-        raise RuntimeError("nodes.csv ainda não está pronto.")
+        raise RuntimeError(t("workflow.nodes_pending"))
 
     if status.get("valid") is not True:
-        raise RuntimeError("Cenário inválido.")
+        raise RuntimeError(t("workflow.invalid_scenario"))
 
     if status.get("complete") is not True:
-        raise RuntimeError("Cenário incompleto.")
-    report = validate_current(state)
+        raise RuntimeError(t("workflow.incomplete_scenario"))
+    report = validate_current(state, translator=t)
 
     if not report["validation_ok"]:
         details = (
@@ -136,7 +145,7 @@ def confirm(state):
         )
 
         raise ValueError(
-            "Confirmação bloqueada pela validação local: "
+            t("workflow.confirmation_blocked")
             + "; ".join(map(str, details))
         )
 
@@ -156,33 +165,35 @@ def confirm(state):
         )
     ):
         raise RuntimeError(
-            "A sessão não confirmou o cenário corretamente."
+            t("workflow.confirmation_failed")
         )
 
     return {
         "action": "confirm",
         "confirmation_succeeded": True,
         "assistant_message": (
-            "Cenário confirmado. "
-            "A geração do scenario.toml permanece pendente."
+            t("workflow.confirmed")
         ),
     }
 
 
-def generate(state, *, overwrite=False, base_url, workspace):
+def generate(state, *, overwrite=False, base_url, workspace, translator=None):
     """Publish a confirmed scenario through a recoverable transaction."""
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
 
     root = state.nodes_path.parent
 
     if root.is_symlink() or not root.is_dir():
-        raise ValueError("Diretorio de projeto invalido.")
+        raise ValueError(t("workflow.invalid_directory"))
 
     if (
         state.project_root.resolve() != root.resolve()
         or state.nodes_path != root / "nodes.csv"
         or state.scenario_path != root / "scenario.toml"
     ):
-        raise ValueError("Caminhos canonicos inconsistentes.")
+        raise ValueError(t("workflow.inconsistent_paths"))
 
     with _locked(root):
 
@@ -190,15 +201,14 @@ def generate(state, *, overwrite=False, base_url, workspace):
 
         if pending.exists() or pending.is_symlink():
             raise RuntimeError(
-                "Existe uma transacao de inventario pendente."
+                t("workflow.pending_inventory_transaction")
             )
 
         pending = root / SCENARIO_TRANSACTION
 
         if pending.exists() or pending.is_symlink():
             raise RuntimeError(
-                "Existe uma transacao de cenario pendente. "
-                "Recupere a transacao antes de gerar novamente."
+                t("workflow.pending_scenario_transaction")
             )
 
         return _generate_locked(
@@ -206,30 +216,33 @@ def generate(state, *, overwrite=False, base_url, workspace):
             overwrite=overwrite,
             base_url=base_url,
             workspace=workspace,
-        )
+         translator=t)
 
 
 def _generate_locked(
     state, *, overwrite=False, base_url, workspace
-):
+, translator=None):
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
     status = conversation_state(state)
 
     if status.get("nodes_ready") is not True:
-        raise RuntimeError("Inventario ainda nao preparado.")
+        raise RuntimeError(t("workflow.inventory_pending"))
 
     if status.get("phase") != "SCENARIO":
-        raise RuntimeError("Fase SCENARIO obrigatoria.")
+        raise RuntimeError(t("workflow.scenario_required"))
 
     for key in ("valid", "complete", "confirmed"):
         if status.get(key) is not True:
             raise RuntimeError(
-                f"Geracao bloqueada: {key} nao esta verdadeiro."
+                t("workflow.generation_blocked", key=key)
             )
 
     root = state.nodes_path.parent
 
     if state.scenario_path.is_symlink():
-        raise ValueError("scenario.toml simbolico protegido.")
+        raise ValueError(t("workflow.protected_symlink"))
 
     if state.scenario_path.exists() and not overwrite:
         raise FileExistsError(state.scenario_path)
@@ -244,13 +257,13 @@ def _generate_locked(
 
     if parsed.get("instances", {}).get("source") != "nodes.csv":
         raise ValueError(
-            "A geracao definitiva exige instances.source=nodes.csv."
+            t("workflow.canonical_source_required")
         )
 
     before_digest = inventory_digest(state.nodes_path)
 
     if before_digest is None:
-        raise ValueError("Inventario canonico invalido.")
+        raise ValueError(t("workflow.invalid_inventory"))
 
     expected_before = {
         "nodes.csv": before_digest,
@@ -267,20 +280,20 @@ def _generate_locked(
     diagnostic, report = _validate_local_text(
         state,
         text,
-    )
+     translator=t)
 
-    print("=== VALIDAÇÃO LOCAL ===")
+    print(t("workflow.local_validation"))
     print(json.dumps(
         report,
         indent=2,
         ensure_ascii=False,
     ))
 
-    _require_local_approval(diagnostic, report)
+    _require_local_approval(diagnostic, report, translator=t)
 
     if inventory_digest(state.nodes_path) != before_digest:
         raise RuntimeError(
-            "Inventario alterado durante a validacao local."
+            t("workflow.inventory_changed_validation")
         )
 
     staging = Path(
@@ -302,7 +315,7 @@ def _generate_locked(
 
         if _digest(staged_nodes) != before_digest:
             raise RuntimeError(
-                "Inventario alterado durante a copia."
+                t("workflow.inventory_changed_copy")
             )
 
         resolution = persist_coordinates(
@@ -338,12 +351,12 @@ def _generate_locked(
 
         if len(rows) != resolution["rows_checked"]:
             raise RuntimeError(
-                "Quantidade de registros alterada."
+                t("workflow.record_count_changed")
             )
 
         if resolve_coordinates(rows, working_crs) != rows:
             raise RuntimeError(
-                "Inventario preparado ainda nao resolvido."
+                t("workflow.unresolved_inventory")
             )
 
         expected_after = {
@@ -356,16 +369,16 @@ def _generate_locked(
             != resolution["after_sha256"]
         ):
             raise RuntimeError(
-                "Hash do inventario preparado divergente."
+                t("workflow.staged_hash_mismatch")
             )
 
         # Validate the exact staged inventory locally.
         diagnostic, report = _validate_local_text(
             staged_state,
             text,
-        )
+         translator=t)
 
-        print("=== VALIDAÇÃO LOCAL DO INVENTÁRIO RESOLVIDO ===")
+        print(t("workflow.resolved_validation"))
         print(json.dumps(
             report,
             indent=2,
@@ -375,7 +388,7 @@ def _generate_locked(
         _require_local_approval(
             diagnostic,
             report,
-        )
+         translator=t)
 
         # Validate the resolved inventory through the SDK.
         sdk = validate_sdk_text(
@@ -383,9 +396,9 @@ def _generate_locked(
             text,
             base_url=base_url,
             workspace=workspace,
-        )
+         translator=t)
 
-        print("=== VALIDAÇÃO DO SDK ===")
+        print(t("workflow.sdk_validation"))
         print(json.dumps(
             sdk,
             indent=2,
@@ -395,7 +408,7 @@ def _generate_locked(
 
         if not sdk["sdk_ok"]:
             raise ValueError(
-                "Validação do SDK reprovada: "
+                t("workflow.sdk_rejected")
                 + "; ".join(
                     map(
                         str,
@@ -418,7 +431,7 @@ def _generate_locked(
             != resolution["after_sha256"]
         ):
             raise RuntimeError(
-                "Inventario publicado divergente."
+                t("workflow.published_inventory_mismatch")
             )
 
         register_coordinate_resolution(
@@ -426,7 +439,7 @@ def _generate_locked(
             resolution,
         )
 
-        print("=== RESOLUCAO CARTOGRAFICA ===")
+        print(t("workflow.coordinate_resolution"))
         print(json.dumps(
             resolution,
             indent=2,
@@ -439,29 +452,32 @@ def _generate_locked(
         if staging.exists():
             shutil.rmtree(staging)
 
-    print("scenario.toml salvo:", state.scenario_path)
+    print(t("workflow.toml_saved"), state.scenario_path)
 
     return text
 
 
-def validate_current(state):
+def validate_current(state, *, translator=None):
     """Valida o cenário em memória, sem confirmar ou gravar TOML."""
+    from ..i18n import Translator
+    t = translator if translator is not None else Translator()
+
 
     status = conversation_state(state)
 
     if status.get("nodes_ready") is not True:
         raise RuntimeError(
-            "Construa e valide nodes.csv antes de validar o cenário."
+            t("workflow.validate_nodes_first")
         )
 
     if status.get("phase") != "SCENARIO":
         raise RuntimeError(
-            "O agente ainda não está na fase SCENARIO."
+            t("workflow.wrong_phase")
         )
 
     rows = state.compiler.read_csv(state.nodes_path)
 
-    diagnostic = validate_profiles(state)
+    diagnostic = validate_profiles(state, translator=t)
 
     missing_profiles = diagnostic[
         "profiles_without_device_definition"
@@ -473,7 +489,7 @@ def validate_current(state):
 
     if missing_profiles:
         errors.append(
-            "Perfis sem definição: " + ", ".join(missing_profiles)
+            t("workflow.undefined_profiles") + ", ".join(missing_profiles)
         )
 
     complete = (
@@ -496,7 +512,7 @@ def validate_current(state):
             diagnostic, level1_report = _validate_local_text(
                 state,
                 text,
-            )
+             translator=t)
 
             missing_profiles = diagnostic[
                 "profiles_without_device_definition"
@@ -504,7 +520,7 @@ def validate_current(state):
 
             if missing_profiles:
                 errors.append(
-                    "Perfis sem definição: "
+                    t("workflow.undefined_profiles")
                     + ", ".join(missing_profiles)
                 )
 

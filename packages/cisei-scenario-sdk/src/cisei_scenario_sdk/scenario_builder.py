@@ -65,11 +65,139 @@ class ScenarioBuilder:
         }
         self.confirmed = False
 
+
+    @staticmethod
+    def _normalize_technologies(data):
+        result = deepcopy(data)
+
+        def normalize_entries(entries):
+            if isinstance(entries, dict):
+                entries = entries.values()
+            elif not isinstance(entries, list):
+                return
+
+            for entry in entries:
+                if isinstance(entry, dict):
+                    tech = entry.get("tech")
+                    if isinstance(tech, str):
+                        entry["tech"] = tech.strip().lower()
+
+        normalize_entries(result.get("interfaces"))
+
+        sites = result.get("sites")
+        if isinstance(sites, list):
+            for site in sites:
+                if isinstance(site, dict):
+                    normalize_entries(site.get("interfaces"))
+
+        net = result.get("net")
+        if isinstance(net, dict):
+            normalize_entries(net.get("connectivity"))
+
+        metrics = result.get("metrics")
+        if isinstance(metrics, dict):
+            normalized = {}
+
+            for key, value in metrics.items():
+                canonical = (
+                    key.strip().lower()
+                    if isinstance(key, str)
+                    else key
+                )
+
+                if canonical in normalized:
+                    if normalized[canonical] != value:
+                        raise ValueError(
+                            "Conflicting metric definitions for "
+                            f"technology {canonical!r}."
+                        )
+                    continue
+
+                normalized[canonical] = value
+
+            result["metrics"] = normalized
+
+        return result
+
+
+    @staticmethod
+    def _apply_removals(candidate, removals):
+        if not isinstance(removals, list):
+            raise ValueError("$remove must be a list of paths.")
+
+        allowed_sections = {
+            "scenario",
+            "antennas",
+            "interfaces",
+            "devices",
+            "metrics",
+            "net",
+        }
+
+        seen = set()
+
+        for path in removals:
+            if (
+                not isinstance(path, list)
+                or len(path) < 2
+                or any(
+                    not isinstance(key, str)
+                    or not key.strip()
+                    for key in path
+                )
+            ):
+                raise ValueError("Invalid removal path.")
+
+            path = list(path)
+
+            if path[0] not in allowed_sections:
+                raise ValueError(
+                    f"Removal not allowed in {path[0]!r}."
+                )
+
+            if path[0] == "metrics":
+                path[1] = path[1].strip().lower()
+
+            key_path = tuple(path)
+
+            if key_path in seen:
+                raise ValueError("Duplicate removal path.")
+
+            seen.add(key_path)
+
+            parent = candidate
+
+            for key in path[:-1]:
+                if (
+                    not isinstance(parent, dict)
+                    or key not in parent
+                ):
+                    raise ValueError(
+                        f"Removal path not found: {path!r}."
+                    )
+
+                parent = parent[key]
+
+            if (
+                not isinstance(parent, dict)
+                or path[-1] not in parent
+            ):
+                raise ValueError(
+                    f"Removal path not found: {path!r}."
+                )
+
+            del parent[path[-1]]
+
     def update(self, data: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(data, dict):
             raise TypeError("Scenario data must be a dictionary.")
 
-        self._merge_dict(self.spec, data)
+        candidate = self._normalize_technologies(self.spec)
+        incoming = self._normalize_technologies(data)
+        removals = incoming.pop("$remove", [])
+        self._merge_dict(candidate, incoming)
+        self._apply_removals(candidate, removals)
+        self.spec = self._normalize_technologies(candidate)
         self.confirmed = False
         return self.to_dict()
 
@@ -77,7 +205,10 @@ class ScenarioBuilder:
         if not isinstance(data, dict):
             raise TypeError("Scenario data must be a dictionary.")
 
-        self.spec = {
+        if "$remove" in data:
+            raise ValueError("$remove is only supported by update().")
+
+        candidate = {
             "scenario": {},
             "antennas": {},
             "interfaces": {},
@@ -85,7 +216,9 @@ class ScenarioBuilder:
             "metrics": {},
             "instances": {},
         }
-        self._merge_dict(self.spec, data)
+        incoming = self._normalize_technologies(data)
+        self._merge_dict(candidate, incoming)
+        self.spec = self._normalize_technologies(candidate)
         self.confirmed = False
         return self.to_dict()
 

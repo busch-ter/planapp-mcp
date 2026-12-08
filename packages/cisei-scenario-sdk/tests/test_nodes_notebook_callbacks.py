@@ -4,6 +4,7 @@ import ast
 import importlib
 import inspect
 import unittest
+from cisei_scenario_sdk.i18n import Translator
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -38,6 +39,7 @@ class NotebookCallbackTests(unittest.TestCase):
     def setUp(self):
 
         self.ui = object.__new__(AppClass)
+        self.ui.translator = Translator('pt')
 
         self.agent = SimpleNamespace(
             PHASE_NODES="NODES",
@@ -446,7 +448,8 @@ class NotebookCallbackTests(unittest.TestCase):
         )
 
         validate.assert_called_once_with(
-            self.state
+            self.state,
+            translator=self.ui.translator,
         )
 
         refresh.assert_called_once_with()

@@ -218,3 +218,69 @@ validation; the service does not currently publish a formal JSON Schema. The
 future integration should generate or maintain a versioned machine-readable
 schema and test it against the same scenario loader.
 
+## Canonical technology identifiers
+
+Technology identifiers must use lowercase strings
+without surrounding whitespace.
+
+Examples: lte, lorawan, wisun.
+
+Apply canonical identifiers consistently to:
+
+- Reusable interface technology fields.
+- Embedded site interface technology fields.
+- Network connectivity technology fields.
+- Technology keys under the metrics section.
+
+Never translate technical identifiers according
+to the conversation language.
+
+Never create separate metric definitions solely
+because technology capitalization differs.
+
+The Scenario Builder normalizes these identifiers
+before merging scenario updates.
+
+Identical duplicate metric definitions are consolidated.
+Conflicting duplicate definitions in the same input
+are rejected.
+
+Subsequent updates to canonical metric definitions
+follow normal scenario update semantics.
+
+Do not invent technology aliases or infer engine
+support from identifier normalization.
+
+Preserve device profile IDs, interface IDs,
+antenna IDs, site IDs and metric specification names.
+
+The canonical nodes.csv schema and rank semantics
+remain unchanged.
+
+## Explicit scenario attribute removal
+
+Scenario updates recursively merge dictionaries.
+
+Omitting a field does not delete its previous value.
+
+Use the reserved $remove instruction in an update
+to explicitly remove existing dictionary entries.
+
+Removal paths are arrays of exact identifiers.
+
+The instruction is processed after the merge,
+within a temporary scenario copy.
+
+Invalid removal paths reject the builder update
+without changing its previous state.
+
+Removal is not supported for instances, embedded
+sites or individual list elements.
+
+The $remove instruction is not a scenario field
+and must never be serialized into scenario.toml.
+
+Full replacement does not accept $remove.
+
+Successful removal requires renewed validation
+and confirmation before scenario publication.

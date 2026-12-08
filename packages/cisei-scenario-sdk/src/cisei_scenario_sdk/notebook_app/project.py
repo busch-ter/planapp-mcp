@@ -18,40 +18,48 @@ def create_state(name: str, workspace: Path, code_root: Path) -> BuilderState:
                         NodesCompiler(project_root))
 
 
-def prepare_nodes(state: BuilderState) -> bool:
+def prepare_nodes(state: BuilderState, *, translator=None) -> bool:
+    from ..i18n import Translator
+
+    t = translator if translator is not None else Translator()
+
     state.nodes_ready = False
     state.preparation_report = None
     if not state.nodes_path.is_file() and not state.compiler.inspect_sources():
-        print("Ainda não há fontes suficientes. Carregue arquivos em:", state.data_root)
+        print(t("operation.insufficient_sources"), state.data_root)
         return False
     try:
         state.nodes_path = state.compiler.prepare_output(overwrite_existing=False)
         if state.compiler.last_report is None:
-            raise RuntimeError("Compilador não produziu relatório.")
+            raise RuntimeError(t("operation.no_compiler_report"))
         update_preparation_report(
             state, state.compiler.last_report
         )
         state.nodes_ready = state.nodes_path.is_file()
-        print("=== PREPARAÇÃO DE nodes.csv ===")
+        print(t("operation.nodes_preparation"))
         import json
         print(json.dumps(state.preparation_report, indent=2, ensure_ascii=False))
-        print("Arquivo:", state.nodes_path)
+        print(t("operation.file"), state.nodes_path)
         return state.nodes_ready
     except Exception as exc:
-        print(f"nodes.csv não preparado: {type(exc).__name__}: {exc}")
+        print(t("operation.nodes_not_prepared", error=f"{type(exc).__name__}: {exc}"))
         for path in state.compiler.inspect_sources():
             print(" -", path)
         return False
 
 
-def save_uploads(state, entries, *, overwrite=False):
+def save_uploads(state, entries, *, overwrite=False, translator=None):
+    from ..i18n import Translator
+
+    t = translator if translator is not None else Translator()
+
     # Preflight de todos os arquivos antes de escrever qualquer um.
     pending = []
     for item in entries:
         raw_name = str(item.get("name") or "").strip()
         filename = Path(raw_name).name
         if not filename or filename in {".", ".."} or filename != raw_name or "\\" in raw_name:
-            raise ValueError(f"Nome inválido: {raw_name!r}")
+            raise ValueError(t("operation.invalid_upload_name", name=raw_name))
         content = item.get("content", b"")
         if hasattr(content, "tobytes"):
             content = content.tobytes()
@@ -60,14 +68,14 @@ def save_uploads(state, entries, *, overwrite=False):
         target = state.data_root / filename
         if target.exists():
             if target.read_bytes() == content:
-                print("Arquivo idêntico preservado:", filename)
+                print(t("operation.identical_file"), filename)
                 continue
             if not overwrite:
-                raise FileExistsError(f"Arquivo diferente já existe em data/: {filename}")
+                raise FileExistsError(t("operation.upload_conflict", filename=filename))
         pending.append((target, content))
     for target, content in pending:
         target.write_bytes(content)
-        print(f"Fonte salva: {target.name} ({len(content)} bytes)")
+        print(t("operation.source_saved", filename=target.name, size=len(content)))
 
 
 def uploaded_entries(value):

@@ -3,6 +3,7 @@ import inspect
 import json
 import tempfile
 import unittest
+from cisei_scenario_sdk.i18n import Translator
 
 from pathlib import Path
 from unittest.mock import Mock
@@ -73,6 +74,7 @@ class PlannerAccessTests(unittest.TestCase):
         self.signal = SimpleNamespace(value="")
 
         self.env = {
+            'translator': Translator('pt'),
             "Path": Path,
             "WORKSPACE": self.workspace,
             "PROJECTS_DIR": self.projects,

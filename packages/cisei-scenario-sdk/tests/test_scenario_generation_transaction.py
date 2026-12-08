@@ -6,6 +6,7 @@ import io
 import multiprocessing
 import tempfile
 import unittest
+from cisei_scenario_sdk.i18n import Translator
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -116,7 +117,8 @@ class ScenarioGenerationTransactionTests(unittest.TestCase):
             self.assertTrue(row["y"])
             self.assertEqual(row["rank"], "inf")
 
-    def local_validation(self, state, text):
+    def local_validation(self, state, text, *, translator):
+        self.assertIsInstance(translator, Translator)
         self.local_calls.append(
             state.project_root
         )
@@ -540,11 +542,12 @@ class ScenarioGenerationTransactionTests(unittest.TestCase):
                 process.join(5)
 
     def test_GT11_staged_local_rejection(self):
-        def rejected(state, text):
+        def rejected(state, text, *, translator):
             diagnostic, report = (
                 self.local_validation(
                     state,
                     text,
+                    translator=translator,
                 )
             )
 

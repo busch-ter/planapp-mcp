@@ -307,8 +307,42 @@ class PlanningGuardTests(unittest.TestCase):
             1,
         )
 
+        helper_names = {
+            "_current_language",
+            "_remember_view",
+        }
+
+        helpers = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in helper_names
+        ]
+
+        self.assertEqual(
+            {node.name for node in helpers},
+            helper_names,
+        )
+
+        helper_names = {
+            "_current_language",
+            "_remember_view",
+        }
+
+        helpers = [
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name in helper_names
+        ]
+
+        self.assertEqual(
+            {node.name for node in helpers},
+            helper_names,
+        )
+
         module = ast.Module(
-            body=[functions[0]],
+            body=helpers + [functions[0]],
             type_ignores=[],
         )
 
@@ -327,6 +361,7 @@ class PlanningGuardTests(unittest.TestCase):
             "PlanningClient": Mock(),
             "PlanningProject": Mock(),
             "plot_network": Mock(),
+            "_planner_views": {},
         }
 
         namespace[
@@ -394,6 +429,26 @@ class PlanningGuardTests(unittest.TestCase):
         namespace[
             "plot_network"
         ].assert_called_once()
+
+        self.assertEqual(
+            namespace["plot_network"].call_args.kwargs["language"],
+            "pt",
+        )
+
+        self.assertIs(
+            namespace["_planner_views"]["candidate_network"],
+            namespace["plot_network"].return_value,
+        )
+
+        self.assertEqual(
+            namespace["plot_network"].call_args.kwargs["language"],
+            "pt",
+        )
+
+        self.assertIs(
+            namespace["_planner_views"]["candidate_network"],
+            namespace["plot_network"].return_value,
+        )
 
     def test_PG17_pending_transaction_never_contacts_sdk(self):
         self.resolve()

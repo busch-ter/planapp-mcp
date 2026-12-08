@@ -1,6 +1,30 @@
 """Interface integrada do ScenarioBuilder, extraída do notebook original."""
 
-def launch():
+# Interface operacional compartilhada durante a sessao do kernel.
+_active_interface = None
+_active_interface_intro = None
+
+
+def launch(intro=None):
+    global _active_interface, _active_interface_intro
+    global browser_signal
+    global browser_signal
+
+    if _active_interface is not None:
+        if intro is not _active_interface_intro:
+            raise RuntimeError(
+                "Notebook introduction changed. Restart the kernel "
+                "before initializing another interface."
+            )
+
+        from IPython.display import display as _redisplay
+
+        _redisplay(browser_signal)
+
+        _redisplay(_active_interface)
+        return
+
+
     from pathlib import Path
     from cisei_scenario_sdk.notebook_app import ScenarioBuilderApp
 
@@ -8,15 +32,24 @@ def launch():
     import ipywidgets as widgets
     from IPython.display import display, clear_output
 
+    from html import escape
+    from ..i18n import Translator
+    from .language_selector import LanguageSelector
+
+    translator = (
+        intro.translator if intro is not None
+        else Translator()
+    )
+
     WORKSPACE = Path("/home/jovyan/work/cisei_workspace")
     PROJECTS_DIR = WORKSPACE / "projects"
     PROJECT_NAME = None
     app = None
-    mode = widgets.RadioButtons(options=[("Projeto existente", "existing"), ("Novo projeto", "new")], description="Modo:")
-    projects = widgets.Dropdown(description="Projeto:", layout=widgets.Layout(width="95%"))
-    new_name = widgets.Text(description="Nome:", placeholder="Nome do novo projeto", layout=widgets.Layout(width="95%"))
-    refresh = widgets.Button(description="Atualizar lista")
-    open_project = widgets.Button(description="Abrir projeto", button_style="success")
+    mode = widgets.RadioButtons(options=[(translator("builder.existing_project"), "existing"), (translator("builder.new_project"), "new")], description=translator("builder.mode") + ":")
+    projects = widgets.Dropdown(description=translator("common.project") + ":", layout=widgets.Layout(width="95%"))
+    new_name = widgets.Text(description=translator("builder.project_name") + ":", placeholder=translator("builder.new_project_name"), layout=widgets.Layout(width="95%"))
+    refresh = widgets.Button(description=translator("builder.refresh_projects"))
+    open_project = widgets.Button(description=translator("builder.open_project"), button_style="success")
     status = widgets.Output()
     app_output = widgets.Output()
 
@@ -61,7 +94,7 @@ def launch():
     def refresh_projects(_=None):
         previous = projects.value
         names = sorted(p.name for p in PROJECTS_DIR.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")) if PROJECTS_DIR.is_dir() else []
-        projects.options = [("Selecione um projeto", None)] + [(name, name) for name in names]
+        projects.options = [(translator("builder.select_project"), None)] + [(name, name) for name in names]
         projects.value = previous if previous in names else None
 
     def update_mode(_=None):
@@ -78,16 +111,16 @@ def launch():
             try:
                 name = projects.value if mode.value == "existing" else new_name.value.strip()
                 if not name or name in (".", "..") or name.startswith(".") or "/" in name or "\\" in name or any(ord(c) < 32 for c in name):
-                    raise ValueError("Selecione ou informe um nome de projeto válido.")
+                    raise ValueError(translator("builder.invalid_project_name"))
                 root = PROJECTS_DIR.resolve()
                 target = root / name
                 if target.is_symlink() or target.resolve().parent != root:
-                    raise ValueError("Caminho de projeto inválido.")
+                    raise ValueError(translator("builder.invalid_project_path"))
                 if mode.value == "new":
                     root.mkdir(parents=True, exist_ok=True)
                     target.mkdir(exist_ok=False)
                 elif not target.is_dir():
-                    raise ValueError("Projeto inexistente. Atualize a lista.")
+                    raise ValueError(translator("builder.project_not_found"))
                 from cisei_scenario_sdk.nodes_transaction import (
                     recover_nodes_transaction,
                 )
@@ -99,12 +132,12 @@ def launch():
                 recovery_root = PROJECTS_DIR / name
 
                 if recovery_root.is_symlink() or not recovery_root.is_dir():
-                    raise ValueError("Diretorio de projeto invalido.")
+                    raise ValueError(translator("builder.invalid_project_directory"))
 
                 recover_nodes_transaction(recovery_root)
 
                 if recover_scenario_transaction(recovery_root):
-                    print("Transacao de cenario recuperada com sucesso.")
+                    print(translator("builder.transaction_recovered"))
 
                 candidate = ScenarioBuilderApp(
                     name,
@@ -112,6 +145,7 @@ def launch():
                     code_root=Path.home() / "work" / "planapp-mcp",
                     sdk_base_url="http://cisei-planning-stack-network-service-1:8080",
                     on_project_files_changed=update_planning,
+                    translator=translator,
                 )
                 with app_output:
                     clear_output()
@@ -121,10 +155,10 @@ def launch():
                 sync_project_browser(PROJECT_NAME)
                 for control in (mode, projects, new_name, refresh, open_project):
                     control.disabled = True
-                print(f"Projeto ativo: {target}")
+                print(translator("builder.active_project", path=target))
                 update_planning()
             except Exception as exc:
-                print(f"Não foi possível abrir o projeto: {exc}")
+                print(translator("builder.open_project_failed", error=exc))
                 refresh_projects()
 
 
@@ -132,32 +166,32 @@ def launch():
     from IPython.display import Markdown
 
     planning_button = widgets.Button(
-        description="ACESSAR PLANEJADOR",
+        description=translator("builder.open_planner"),
         button_style="success",
         disabled=True,
         layout=widgets.Layout(width="240px"),
     )
-    check_button = widgets.Button(description="Verificar arquivos")
+    check_button = widgets.Button(description=translator("builder.check_files"))
     planning_status = widgets.HTML()
     planning_output = widgets.Output()
 
     def planning_target():
         name = PROJECT_NAME if app is not None else (projects.value if mode.value == "existing" else None)
         if not name:
-            raise ValueError("Selecione um projeto existente.")
+            raise ValueError(translator("builder.select_existing"))
         if PROJECTS_DIR.is_symlink():
-            raise ValueError("Diretório de projetos inválido.")
+            raise ValueError(translator("builder.invalid_projects_directory"))
 
         root = PROJECTS_DIR.resolve()
         target = root / name
 
         if target.is_symlink():
-            raise ValueError("Projeto não autorizado.")
+            raise ValueError(translator("builder.unauthorized_project"))
 
         p = target.resolve()
 
         if p.parent != root or not p.is_dir():
-            raise ValueError("Projeto inválido.")
+            raise ValueError(translator("builder.invalid_project"))
 
         return p
 
@@ -165,44 +199,44 @@ def launch():
         with (p / "scenario.toml").open("rb") as f:
             spec = tomllib.load(f)
         if not spec.get("scenario", {}).get("working_crs"):
-            raise ValueError("working_crs ausente.")
+            raise ValueError(translator("builder.missing_crs"))
         instances = spec.get("instances", {})
         source = instances.get("source")
         column = instances.get("profile_column")
         if not isinstance(source, str) or not source or not isinstance(column, str) or not column:
-            raise ValueError("instances.source ou profile_column ausente.")
+            raise ValueError(translator("builder.missing_instances_fields"))
         if instances.get("format") != "csv":
-            raise ValueError("instances.format deve ser csv.")
+            raise ValueError(translator("builder.invalid_instances_format"))
         devices = spec.get("devices", {})
         interfaces = spec.get("interfaces", {})
         antennas = spec.get("antennas", {})
         metrics = spec.get("metrics", {})
         if not all(isinstance(x, dict) and x for x in (devices, interfaces, antennas, metrics)):
-            raise ValueError("Seções de dispositivos, interfaces, antenas ou métricas ausentes.")
+            raise ValueError(translator("builder.missing_sections"))
         for key, device in devices.items():
             refs = device.get("interfaces", [])
             if not isinstance(refs, list) or not refs or any(ref not in interfaces for ref in refs):
-                raise ValueError(f"Interfaces inválidas no dispositivo {key}.")
+                raise ValueError(translator("builder.invalid_device_interfaces", key=key))
         for key, interface in interfaces.items():
             if interface.get("antenna_id") not in antennas or interface.get("tech") not in metrics:
-                raise ValueError(f"Antena ou métrica inválida na interface {key}.")
+                raise ValueError(translator("builder.invalid_interface", key=key))
         def check_csv(path, profile_column, check_profiles):
             path = path.resolve()
             if not path.is_relative_to(p) or not path.is_file():
-                raise ValueError(f"Arquivo ausente ou inválido: {path.name}.")
+                raise ValueError(translator("builder.invalid_file", name=path.name))
             with path.open(encoding="utf-8-sig", newline="") as f:
                 reader = csv.DictReader(f)
                 if not {"site_id", profile_column} <= set(reader.fieldnames or []):
-                    raise ValueError(f"Colunas obrigatórias ausentes em {path.name}.")
+                    raise ValueError(translator("builder.missing_columns", name=path.name))
                 ids = set()
                 for row in reader:
                     sid = (row.get("site_id") or "").strip()
                     profile = (row.get(profile_column) or "").strip()
                     if not sid or sid in ids or not profile or (check_profiles and profile not in devices):
-                        raise ValueError(f"Registro ou perfil inválido em {path.name}: {sid} / {profile}.")
+                        raise ValueError(translator("builder.invalid_record", name=path.name, sid=sid, profile=profile))
                     ids.add(sid)
                 if not ids:
-                    raise ValueError(f"{path.name} vazio.")
+                    raise ValueError(translator("builder.empty_file", name=path.name))
         src = (p / source).resolve()
         check_csv(p / "nodes.csv", "device_profile", src == (p / "nodes.csv").resolve())
         if src != (p / "nodes.csv").resolve() or column != "device_profile":
@@ -223,12 +257,12 @@ def launch():
         root = Path(project_path)
 
         if root.is_symlink() or not root.is_dir():
-            raise ValueError("Diretorio de projeto invalido.")
+            raise ValueError(translator("builder.invalid_project_directory"))
 
         scenario_path = root / "scenario.toml"
 
         if scenario_path.is_symlink():
-            raise ValueError("scenario.toml invalido.")
+            raise ValueError(translator("builder.invalid_scenario_file"))
 
         with scenario_path.open("rb") as handle:
             parsed = tomllib.load(handle)
@@ -240,12 +274,12 @@ def launch():
         source = parsed.get("instances", {}).get("source")
 
         if not isinstance(source, str) or not source.strip():
-            raise ValueError("instances.source invalido.")
+            raise ValueError(translator("builder.invalid_instances_source"))
 
         relative = Path(source)
 
         if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError("Caminho de inventario invalido.")
+            raise ValueError(translator("builder.invalid_inventory_path"))
 
         inventory = root / relative
 
@@ -256,11 +290,11 @@ def launch():
 
             if current.is_symlink():
                 raise ValueError(
-                    "Inventario nao pode utilizar links simbolicos."
+                    translator("builder.inventory_symlink")
                 )
 
         if not inventory.is_file():
-            raise ValueError("Inventario nao encontrado.")
+            raise ValueError(translator("builder.inventory_not_found"))
 
         with inventory.open(
             "r",
@@ -278,19 +312,19 @@ def launch():
                 or not required.issubset(columns)
             ):
                 raise ValueError(
-                    "Inventario sem as colunas cartograficas exigidas."
+                    translator("builder.missing_coordinate_columns")
                 )
 
             rows = list(reader)
 
         if not rows:
-            raise ValueError("Inventario vazio.")
+            raise ValueError(translator("builder.empty_inventory"))
 
         for row in rows:
             if None in row or any(
                 value is None for value in row.values()
             ):
-                raise ValueError("Registro de inventario invalido.")
+                raise ValueError(translator("builder.invalid_inventory_record"))
 
         resolved = resolve_coordinates(rows, working_crs)
 
@@ -302,10 +336,7 @@ def launch():
 
         if pending:
             raise ValueError(
-                f"Inventario possui {pending} registro(s) "
-                "sem coordenadas projetadas. "
-                "Valide, confirme e gere novamente o cenario "
-                "antes de acessar o planejador."
+                translator("builder.pending_coordinates", pending=pending)
             )
 
         return {
@@ -331,9 +362,7 @@ def launch():
 
             if pending.exists() or pending.is_symlink():
                 raise ValueError(
-                    "Existe uma transacao pendente. "
-                    "Abra o projeto para recuperar a transacao "
-                    "antes de acessar o planejador."
+                    translator("builder.pending_transaction")
                 )
 
         missing = []
@@ -343,7 +372,7 @@ def launch():
 
             if path.is_symlink():
                 raise ValueError(
-                    f"Arquivo não autorizado: {name}"
+                    translator("builder.unauthorized_file", name=name)
                 )
 
             if not path.is_file():
@@ -351,7 +380,7 @@ def launch():
 
         if missing:
             raise FileNotFoundError(
-                "Arquivos ausentes: " + ", ".join(missing)
+                translator("builder.missing_files", names=", ".join(missing))
             )
 
         return p
@@ -365,14 +394,14 @@ def launch():
             planning_button.disabled = False
 
             planning_status.value = (
-                "<b>Projeto disponível:</b> "
+                "<b>" + html.escape(translator("builder.project_available")) + "</b> "
                 + html.escape(p.name)
-                + " — nodes.csv e scenario.toml encontrados."
+                + " — " + html.escape(translator("builder.files_found"))
             )
 
         except (ValueError, OSError) as exc:
             planning_status.value = (
-                "Planejamento ainda não disponível: "
+                html.escape(translator("builder.planning_unavailable")) + " "
                 + html.escape(str(exc))
             )
 
@@ -390,13 +419,12 @@ def launch():
                 validate_planning_files(p)
 
                 print(
-                    "Arquivos aprovados na "
-                    "verificação estrutural."
+                    translator("builder.structural_check_ok")
                 )
 
             except Exception as exc:
                 print(
-                    "Verificação não aprovada:",
+                    translator("builder.structural_check_failed"),
                     exc,
                 )
 
@@ -428,6 +456,7 @@ def launch():
                                 {
                                     "project": p.name,
                                     "created": time.time(),
+                                    "language": translator.language,
                                 },
                                 f,
                             )
@@ -446,11 +475,11 @@ def launch():
                         + '"></span>'
                     )
                     print(
-                        "Solicitação de abertura enviada:",
+                        translator("builder.planner_requested"),
                         p.name,
                     )
             except Exception as exc:
-                print("Não foi possível abrir o planejamento:", exc)
+                print(translator("builder.planner_open_failed"), exc)
 
             finally:
                 update_planning()
@@ -469,4 +498,79 @@ def launch():
     refresh_projects()
     update_mode()
     update_planning()
-    display(widgets.VBox([mode, projects, new_name, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output]))
+
+    language_title = widgets.HTML(
+        value="<h2>" + escape(
+            translator("builder.title")
+        ) + "</h2>"
+    )
+
+    def apply_language(language):
+        language_title.value = (
+            "<h2>" + escape(
+                translator("builder.title")
+            ) + "</h2>"
+        )
+
+
+        selected_mode = mode.value
+        selected_project = projects.value
+
+        mode.description = translator("builder.mode") + ":"
+        mode.options = [
+            (translator("builder.existing_project"), "existing"),
+            (translator("builder.new_project"), "new"),
+        ]
+        mode.value = selected_mode
+
+        projects.description = translator("common.project") + ":"
+
+        projects.options = [
+            (
+                translator("builder.select_project")
+                if value is None else label,
+                value,
+            )
+            for label, value in projects.options
+        ]
+        projects.value = selected_project
+
+        new_name.description = translator("builder.project_name") + ":"
+        new_name.placeholder = translator("builder.new_project_name")
+        refresh.description = translator("builder.refresh_projects")
+        open_project.description = translator("builder.open_project")
+        check_button.description = translator("builder.check_files")
+        planning_button.description = translator("builder.open_planner")
+
+        update_mode()
+        update_planning()
+
+        if app is not None:
+            app.refresh_language()
+
+    if intro is not None:
+        intro.subscribe("builder", apply_language)
+        language_header = language_title
+    else:
+        language_selector = LanguageSelector(
+            translator,
+            apply_language,
+        )
+
+        language_selector.widget.layout.width = "auto"
+
+        language_header = widgets.HBox(
+            [
+                language_title,
+                language_selector.widget,
+            ],
+            layout=widgets.Layout(
+                width="100%",
+                justify_content="space-between",
+                align_items="center",
+            ),
+        )
+
+    _active_interface = widgets.VBox([language_header, mode, projects, new_name, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output])
+    _active_interface_intro = intro
+    display(_active_interface)

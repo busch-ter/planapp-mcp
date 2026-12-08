@@ -119,7 +119,11 @@ def synchronize_agent_state(state):
     return True
 
 
-def initialize_agent(state):
+def initialize_agent(state, *, translator=None):
+    from ..i18n import Translator
+
+    t = translator if translator is not None else Translator()
+
 
     if state.agent is not None:
 
@@ -132,6 +136,7 @@ def initialize_agent(state):
     agent = create_scenario_agent_openai(
         state.project_root,
         domain_context_provider=provider,
+        language=t.language,
     )
 
     state.agent = agent
@@ -152,35 +157,30 @@ def initialize_agent(state):
     if state.nodes_ready:
 
         print(
-            "ScenarioAgentOpenAI inicializado "
-            "na fase SCENARIO."
+            t("operation.agent_scenario")
         )
 
         print(
-            "Nos validados:",
+            t("operation.validated_nodes"),
             len(state.validated_rows),
         )
 
     else:
 
         print(
-            "ScenarioAgentOpenAI inicializado "
-            "na fase NODES."
+            t("operation.agent_nodes")
         )
 
         print(
-            "A preparacao deterministica nao "
-            "produziu um nodes.csv valido."
+            t("operation.deterministic_pending")
         )
 
         print(
-            "Utilize o campo de mensagens para "
-            "investigar as fontes e complementar "
-            "as informacoes necessarias."
+            t("operation.investigate_sources")
         )
 
     print(
-        "Contexto do plugin:",
+        t("operation.plugin_context"),
         ", ".join(agent.domain_context_sections),
     )
 
@@ -265,18 +265,21 @@ def require_scenario_ready(state):
     return state.conversation_session
 
 
-def response_text(response, *, status=None):
+def response_text(response, *, status=None, translator=None):
+    from ..i18n import Translator
+
+    t = translator if translator is not None else Translator()
     if isinstance(response, dict):
         action = response.get("action")
 
         if action == "propose_nodes_mapping":
 
             sections = [
-                "PROPOSTA DE MAPEAMENTO DO nodes.csv",
+                t("response.mapping_proposal"),
                 "",
                 str(response.get("explanation", "")),
                 "",
-                "MAPEAMENTO DECLARATIVO",
+                t("response.declarative_mapping"),
                 json.dumps(
                     response.get("mapping", {}),
                     indent=2,
@@ -284,7 +287,7 @@ def response_text(response, *, status=None):
                     default=str,
                 ),
                 "",
-                "RESULTADO DA COMPILACAO EXPERIMENTAL",
+                t("response.experimental_compilation"),
                 json.dumps(
                     response.get("preview", {}),
                     indent=2,
@@ -292,7 +295,7 @@ def response_text(response, *, status=None):
                     default=str,
                 ),
                 "",
-                "Nenhum arquivo definitivo foi criado.",
+                t("response.no_final_files"),
                 "",
                 str(response.get("question", "")),
             ]
@@ -302,10 +305,10 @@ def response_text(response, *, status=None):
         if action == "nodes_ready":
 
             sections = [
-                "nodes.csv CONSTRUIDO E VALIDADO",
+                t("response.nodes_ready"),
                 "",
-                f"Arquivo: {response.get('nodes_path')}",
-                f"Configuracao: {response.get('config_path')}",
+                t("response.file", path=response.get("nodes_path")),
+                t("response.configuration", path=response.get("config_path")),
                 "",
                 json.dumps(
                     response.get("preview", {}),
@@ -314,7 +317,7 @@ def response_text(response, *, status=None):
                     default=str,
                 ),
                 "",
-                "Fase atual: SCENARIO",
+                t("response.scenario_phase"),
                 "",
                 str(response.get("question", "")),
             ]
@@ -329,7 +332,7 @@ def response_text(response, *, status=None):
             if isinstance(message, str) and message.strip():
                 return message.strip()
 
-            return "O agente não retornou uma resposta textual."
+            return t("response.no_text")
 
         if action in {
             "update_scenario",
@@ -352,7 +355,7 @@ def response_text(response, *, status=None):
             if effective.get("nodes_ready") is False:
 
                 sections.append(
-                    "O inventário nodes.csv ainda não está pronto."
+                    t("response.inventory_pending")
                 )
 
                 return "\n\n".join(sections)
@@ -364,22 +367,21 @@ def response_text(response, *, status=None):
 
             descriptions = {
                 "scenario.working_crs":
-                    "Sistema de coordenadas de trabalho (CRS).",
+                    t("response.working_crs"),
                 "antennas.<at_least_one>":
-                    "Características e perfis das antenas.",
+                    t("response.antennas"),
                 "interfaces.<at_least_one>":
-                    "Interfaces de rádio, frequência, potência "
-                    "e associação às antenas.",
+                    t("response.interfaces"),
                 "devices.<at_least_one>":
-                    "Perfis técnicos dos equipamentos e suas interfaces.",
+                    t("response.devices"),
                 "metrics.<at_least_one>":
-                    "Métrica de avaliação dos enlaces.",
+                    t("response.metrics"),
                 "instances.source":
-                    "Arquivo de origem das instâncias.",
+                    t("response.instances_source"),
                 "instances.format":
-                    "Formato do arquivo de instâncias.",
+                    t("response.instances_format"),
                 "instances.profile_column":
-                    "Coluna que identifica os perfis dos equipamentos.",
+                    t("response.profile_column"),
             }
 
             if (
@@ -390,15 +392,13 @@ def response_text(response, *, status=None):
                 if effective.get("confirmed") is True:
 
                     sections.append(
-                        "O cenário está válido, completo e confirmado."
+                        t("response.valid_complete_confirmed")
                     )
 
                 else:
 
                     sections.append(
-                        "O cenário está válido e completo. "
-                        "Revise os parâmetros e confirme quando "
-                        "estiver de acordo."
+                        t("response.valid_complete")
                     )
 
             elif isinstance(missing, list) and missing:
@@ -412,7 +412,7 @@ def response_text(response, *, status=None):
 
                     description = descriptions.get(
                         field,
-                        f"Definição técnica de {field}.",
+                        t("response.technical_field", field=field),
                     )
 
                     if description not in pending:
@@ -421,7 +421,7 @@ def response_text(response, *, status=None):
                 if pending:
 
                     sections.append(
-                        "Ainda precisamos definir:\n"
+                        t("response.pending_fields")
                         + "\n".join(
                             f"- {item}" for item in pending
                         )
@@ -430,15 +430,13 @@ def response_text(response, *, status=None):
             if effective.get("errors"):
 
                 sections.append(
-                    "Existem inconsistências na validação. "
-                    "Consulte os detalhes técnicos do estado do cenário."
+                    t("response.validation_errors")
                 )
 
             if not sections:
 
                 sections.append(
-                    "Informações processadas. "
-                    "Consulte o estado atual do cenário."
+                    t("response.processed")
                 )
 
             return "\n\n".join(sections)
@@ -449,46 +447,49 @@ def response_text(response, *, status=None):
 
             if not isinstance(status, dict):
                 return (
-                    "Confirmação solicitada, mas o estado "
-                    "efetivo da sessão não foi verificado."
+                    t("response.confirmation_unverified")
                 )
 
             if status.get("nodes_ready") is False:
                 return (
-                    "Confirmação bloqueada: "
-                    "nodes.csv ainda não está pronto."
+                    t("response.confirmation_nodes_pending")
                 )
 
             if status.get("valid") is not True:
                 return (
-                    "Cenário não confirmado: "
-                    "a validação não foi aprovada. "
-                    "Consulte o estado atual do cenário."
+                    t("response.confirmation_invalid")
                 )
 
             if status.get("complete") is not True:
                 return (
-                    "Cenário não confirmado: "
-                    "existem parâmetros pendentes. "
-                    "Consulte o estado atual do cenário."
+                    t("response.confirmation_incomplete")
                 )
 
             if status.get("confirmed") is not True:
+                request = response.get("request")
+
+                if (
+                    isinstance(request, dict)
+                    and request.get("type") == "confirmation"
+                    and response.get("confirmation_succeeded") is not False
+                    and status.get("nodes_ready") is True
+                ):
+                    return (
+                        t("response.confirmation_requested")
+                    )
+
                 return (
-                    "Cenário não confirmado. "
-                    "A solicitação foi processada, "
-                    "mas a sessão permanece sem confirmação."
+                    t("response.not_confirmed")
                 )
 
             return (
-                "Cenário confirmado com sucesso. "
-                "A sessão está válida, completa e confirmada."
+                t("response.confirmed")
             )
 
-        messages = {"update_scenario": "Informações recebidas e encaminhadas para validação. Consulte o estado atual do cenário abaixo.",
-                    "finalize": "Finalização processada. Verifique scenario.toml."}
+        messages = {"update_scenario": t("response.update_processed"),
+                    "finalize": t("response.finalized")}
         if action in messages:
             return messages[action]
     if isinstance(response, (dict, list)):
         return json.dumps(response, indent=2, ensure_ascii=False, default=str)
-    return str(response) if response is not None else "O agente não retornou conteúdo."
+    return str(response) if response is not None else t("response.no_content")
