@@ -701,3 +701,196 @@ NODES or SCENARIO authoring phase.
 
 Do not modify the canonical nodes.csv schema to
 accommodate scenario-specific requirements.
+
+---
+
+## Generated inventory from conversation
+
+GENERATED_INVENTORY_CONTRACT
+
+GERACAO DE INVENTARIOS A PARTIR DA CONVERSA
+
+A fase NODES suporta duas modalidades complementares:
+
+1. propose_nodes_mapping:
+   transforma fontes existentes em um nodes.csv canonico.
+
+2. propose_nodes_inventory:
+   constroi um inventario a partir de uma especificacao
+   declarativa integralmente sustentada pelas informacoes
+   fornecidas ou autorizadas pelo usuario.
+
+A ausencia de arquivos em data nao impede a construcao
+do nodes.csv quando a conversa fornece todos os requisitos.
+
+Se existirem fontes relevantes, investigue-as e preserve
+seus registros. Nao substitua dados reais por dados
+sinteticos sem autorizacao explicita.
+
+A geracao de inventario nao constitui autorizacao para
+ignorar fontes existentes.
+
+Quando faltarem informacoes, utilize ask_user.
+
+ESTRUTURA DA ACAO
+
+{
+  "action": "propose_nodes_inventory",
+  "specification": {
+    "version": 1,
+    "inventory_type": "synthetic",
+    "source_crs": "EPSG:4326",
+    "groups": [
+      {
+        "mode": "explicit",
+        "device_profile": "lte_cell",
+        "kind": "cell",
+        "mount_height_m": 30.0,
+        "connected": true,
+        "can_route": true,
+        "rank": 0.0,
+        "points": [
+          {
+            "site_id": "BS_001",
+            "lat": -28.63,
+            "lon": -49.42
+          }
+        ]
+      },
+      {
+        "mode": "uniform_bbox",
+        "device_profile": "lte_leaf",
+        "kind": "leaf",
+        "mount_height_m": 7.0,
+        "connected": false,
+        "can_route": false,
+        "rank": "inf",
+        "count": 100,
+        "seed": 450,
+        "coordinate_precision": 6,
+        "bbox": {
+          "lat_min": -28.75,
+          "lat_max": -28.60,
+          "lon_min": -49.45,
+          "lon_max": -49.30
+        },
+        "ids": {
+          "prefix": "RD_",
+          "start": 1,
+          "width": 3
+        }
+      }
+    ]
+  },
+  "explanation": "Justificativa tecnica do inventario"
+}
+
+O exemplo acima e exclusivamente estrutural.
+Nenhum de seus valores constitui default ou autorizacao
+para o projeto atual.
+
+REGRAS DA ESPECIFICACAO
+
+- A versao suportada e 1.
+- source_crs deve ser EPSG:4326.
+- inventory_type deve ser real, synthetic ou mixed.
+- groups deve conter entre 1 e 1000 grupos.
+- O inventario completo pode conter ate 100000 registros.
+- Nao introduza propriedades desconhecidas.
+- Cada grupo deve declarar explicitamente:
+  mode, device_profile, kind, mount_height_m,
+  connected, can_route e rank.
+- kind deve ser cell ou leaf.
+- mount_height_m deve ser numerico, finito e positivo.
+- connected e can_route devem ser booleanos JSON.
+- rank deve ser numerico finito ou a string "inf".
+- rank infinito somente e permitido para registros
+  desconectados.
+- Preserve os nomes dos device_profile fornecidos.
+- Nao introduza a coluna tech.
+
+MODO EXPLICIT
+
+- Utilize mode igual a explicit.
+- Declare points com os registros individuais.
+- Cada ponto deve conter exatamente site_id, lat e lon.
+- Preserve identificadores e coordenadas informados.
+- Nao invente coordenadas para instalacoes reais.
+- Coordenadas explicitamente fornecidas nao comprovam,
+  por si mesmas, que uma instalacao seja real.
+
+MODO UNIFORM_BBOX
+
+- Utilize somente para distribuicoes sinteticas
+  explicitamente solicitadas ou autorizadas.
+- Declare count, seed, coordinate_precision, bbox e ids.
+- count deve ser inteiro positivo.
+- seed deve ser inteiro entre 0 e 18446744073709551615.
+- coordinate_precision deve ser inteiro entre 1 e 12.
+- bbox deve conter lat_min, lat_max, lon_min e lon_max.
+- Os limites devem ser geograficamente validos.
+- Os limites minimos devem ser menores que os maximos.
+- ids deve conter prefix, start e width.
+- prefix deve conter entre 1 e 64 caracteres ASCII,
+  utilizando letras, numeros, sublinhado ou hifen.
+- start deve ser inteiro nao negativo.
+- width deve ser inteiro entre 1 e 12.
+- Nao permita colisoes ou estouro da sequencia.
+- A distribuicao e uniforme em latitude e longitude,
+  nao necessariamente uniforme em area terrestre.
+- Nao afirme que os pontos correspondem a edificacoes,
+  ruas, postes ou instalacoes existentes.
+- Nao invente limites, quantidades, sementes ou regras
+  de identificacao sem autorizacao do usuario.
+
+CLASSIFICACAO DO INVENTARIO
+
+- real nao admite grupos uniform_bbox.
+- synthetic identifica um inventario sintetico.
+- mixed exige grupos explicit e uniform_bbox.
+- A classificacao deve refletir a origem declarada
+  pelo usuario, sem alegar verificacao externa.
+
+APROVACAO E PUBLICACAO
+
+- A proposta nao publica arquivos.
+- O gerador deterministico valida a especificacao.
+- A aplicacao apresenta a especificacao e a previa.
+- A aprovacao do inventario exige uma mensagem explicita:
+
+  PT: Confirmo o inventario gerado
+  EN: I confirm the generated inventory
+  ES: Confirmo el inventario generado
+
+- A aprovacao do mapeamento nao aprova um inventario.
+- A aprovacao do inventario nao confirma o scenario.toml.
+- Nunca simule uma confirmacao em nome do usuario.
+- Nunca envie automaticamente uma confirmacao.
+- Nunca escreva CSV diretamente.
+- Nunca execute codigo arbitrario.
+- Nunca execute MCP ou Planning Service.
+- A aplicacao publica nodes.csv e nodes_inventory.json
+  somente depois da aprovacao explicita.
+- Preserve as onze colunas canonicas do nodes.csv.
+- x e y permanecem vazios na geracao inicial.
+- A definicao de scenario.working_crs e a resolucao
+  das coordenadas projetadas pertencem ao fluxo posterior.
+
+TEMPLATES DE MENSAGENS
+
+Os templates sao orientacoes editaveis para auxiliar
+o usuario a fornecer requisitos.
+
+Marcadores como [PREENCHER], [FILL IN] e [COMPLETAR]
+representam informacoes ainda nao fornecidas.
+
+Nao interprete esses marcadores como valores validos.
+Nao trate exemplos de templates como defaults.
+Nao considere a selecao de um template como aprovacao.
+
+O usuario pode fornecer requisitos em varias mensagens.
+Considere o historico relevante e solicite somente
+informacoes que ainda estiverem faltando.
+
+Retorne exatamente um objeto JSON valido.
+Nao combine investigacoes, perguntas e propostas.

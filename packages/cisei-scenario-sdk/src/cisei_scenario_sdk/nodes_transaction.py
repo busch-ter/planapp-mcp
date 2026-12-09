@@ -74,6 +74,22 @@ def _locked(project: Path):
 
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+
+        provenance = project / "nodes_inventory.json"
+        nodes = project / "nodes.csv"
+
+        if provenance.exists() or provenance.is_symlink():
+            if (
+                provenance.is_symlink()
+                or not provenance.is_file()
+                or nodes.is_symlink()
+                or not nodes.is_file()
+            ):
+                raise NodesTransactionError(
+                    "Generated inventory publication is incomplete "
+                    "or unsafe. Explicit recovery is required."
+                )
+
         yield
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)

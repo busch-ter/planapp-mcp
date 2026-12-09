@@ -14,6 +14,8 @@ from .agent import (
     synchronize_agent_state,
     require_scenario_ready,
 )
+from .conversation_template_panel import ConversationTemplatePanel
+from ..conversation_templates import TemplatePhase
 from .workflow import confirm, generate
 from .workflow import validate_current
 from .validation import validate_existing, validate_profiles
@@ -70,6 +72,14 @@ class ScenarioBuilderApp:
         self.existing_name = widgets.Text(value=self.state.project_name, description=self.translator("common.project") + ":", layout=widgets.Layout(width="70%"))
         self.existing_button = widgets.Button(description=self.translator("app.validate_existing"), button_style="info")
         self.existing_output = widgets.Output(layout=widgets.Layout(border="1px solid #ccc", padding="10px"))
+        self.template_panel = ConversationTemplatePanel(
+            state=self.state,
+            entry=self.entry,
+            translator=self.translator,
+        )
+
+        self.scenario_template_panel = ConversationTemplatePanel(state=self.state, entry=self.entry, translator=self.translator, phase=TemplatePhase.SCENARIO)
+
         self.section_project = widgets.HTML()
         self.section_agent = widgets.HTML()
         self.section_conversation = widgets.HTML()
@@ -241,12 +251,68 @@ class ScenarioBuilderApp:
                 "<b>" + escape(self.translator("app.phase_scenario")) + ":</b> " + escape(self.translator("app.phase_pending_nodes"))
             )
 
+        # Atualiza os resultados operacionais somente na
+        # transicao para um inventario validado.
+        previous_ready = getattr(
+            self, "_previous_nodes_ready", False
+        )
+
+        if ready and not previous_ready:
+
+            self._refresh_validated_inventory_outputs()
+
+        self._previous_nodes_ready = ready
+
+        self.template_panel.refresh()
+        self.scenario_template_panel.refresh()
+
         callback = getattr(
             self, "on_project_files_changed", None
         )
 
         if callback is not None:
             callback()
+
+    def _refresh_validated_inventory_outputs(self):
+        """Atualiza os resultados operacionais apos validar o inventario."""
+
+        count = len(self.state.validated_rows)
+
+        with self.nodes_output:
+
+            self.nodes_output.clear_output(wait=True)
+
+            print(
+                self.translator("operation.validated_nodes"),
+                count,
+            )
+
+        with self.init_output:
+
+            self.init_output.clear_output(wait=True)
+
+            print(
+                self.translator("operation.agent_scenario")
+            )
+
+            print(
+                self.translator("operation.validated_nodes"),
+                count,
+            )
+
+            sections = getattr(
+                self.state.agent,
+                "domain_context_sections",
+                (),
+            )
+
+            if sections:
+
+                print(
+                    self.translator("operation.plugin_context"),
+                    ", ".join(sections),
+                )
+
 
     def _prepare_current_nodes(self):
 
@@ -334,6 +400,7 @@ class ScenarioBuilderApp:
                 ):
 
                     self.state.agent.pending_nodes_mapping = None
+                    self.state.agent.pending_nodes_inventory = None
                     self.state.agent.pending_question = None
 
                     print(
@@ -584,6 +651,9 @@ class ScenarioBuilderApp:
             self.phase_indicator,
 
             self.section_conversation,
+
+            self.template_panel.widget,
+            self.scenario_template_panel.widget,
 
             self.entry,
 

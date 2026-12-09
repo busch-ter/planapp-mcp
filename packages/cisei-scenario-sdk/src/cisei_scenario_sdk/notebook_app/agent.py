@@ -216,6 +216,15 @@ def conversation_state(state):
             is not None
         )
 
+        result["inventory_pending"] = (
+            getattr(
+                state.agent,
+                "pending_nodes_inventory",
+                None,
+            )
+            is not None
+        )
+
     return result
 
 
@@ -265,12 +274,71 @@ def require_scenario_ready(state):
     return state.conversation_session
 
 
+
+_INVENTORY_LABELS = {
+    "pt": {
+        "proposal": "Proposta de inventário gerado",
+        "specification": "Especificação declarativa",
+        "preview": "Resultado da geração experimental",
+        "provenance": "Arquivo de proveniência",
+        "pending": "Nenhum arquivo definitivo foi publicado.",
+    },
+    "en": {
+        "proposal": "Generated inventory proposal",
+        "specification": "Declarative specification",
+        "preview": "Experimental generation result",
+        "provenance": "Provenance file",
+        "pending": "No final files have been published.",
+    },
+    "es": {
+        "proposal": "Propuesta de inventario generado",
+        "specification": "Especificación declarativa",
+        "preview": "Resultado de la generación experimental",
+        "provenance": "Archivo de procedencia",
+        "pending": "No se han publicado archivos definitivos.",
+    },
+}
+
+
 def response_text(response, *, status=None, translator=None):
     from ..i18n import Translator
 
     t = translator if translator is not None else Translator()
     if isinstance(response, dict):
         action = response.get("action")
+
+
+        if action == "propose_nodes_inventory":
+
+            labels = _INVENTORY_LABELS[t.language]
+
+            sections = [
+                labels["proposal"],
+                "",
+                str(response.get("explanation", "")),
+                "",
+                labels["specification"],
+                json.dumps(
+                    response.get("specification", {}),
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "",
+                labels["preview"],
+                json.dumps(
+                    response.get("preview", {}),
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "",
+                labels["pending"],
+                "",
+                str(response.get("question", "")),
+            ]
+
+            return "\n".join(sections)
 
         if action == "propose_nodes_mapping":
 
@@ -308,7 +376,25 @@ def response_text(response, *, status=None, translator=None):
                 t("response.nodes_ready"),
                 "",
                 t("response.file", path=response.get("nodes_path")),
-                t("response.configuration", path=response.get("config_path")),
+                *(
+                    [
+                        t(
+                            "response.configuration",
+                            path=response["config_path"],
+                        )
+                    ]
+                    if response.get("config_path")
+                    else []
+                ),
+                *(
+                    [
+                        _INVENTORY_LABELS[t.language]["provenance"]
+                        + ": "
+                        + str(response["provenance_path"])
+                    ]
+                    if response.get("provenance_path")
+                    else []
+                ),
                 "",
                 json.dumps(
                     response.get("preview", {}),

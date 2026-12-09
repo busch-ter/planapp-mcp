@@ -112,6 +112,15 @@ class NotebookCallbackTests(unittest.TestCase):
 
         self.ui.action_output = MagicMock()
 
+        # Componentes inicializados pelo construtor real.
+        # Estes testes utilizam object.__new__ e, portanto,
+        # precisam representar explicitamente essas dependencias.
+        self.ui.template_panel = Mock()
+        self.ui.scenario_template_panel = Mock()
+        self.ui.nodes_output = MagicMock()
+        self.ui.init_output = MagicMock()
+        self.ui._previous_nodes_ready = False
+
         self.status = {
             "phase": "SCENARIO",
             "nodes_ready": True,
