@@ -32,14 +32,19 @@ class ScenarioBuilderApp:
         code_root,
         sdk_base_url,
         on_project_files_changed=None,
-        translator=None,
+        translator=None, preferred_technology: str | None = None,
     ):
         self.translator = (
             translator if translator is not None else Translator()
         )
         self.on_project_files_changed = on_project_files_changed
         install_example_projects(workspace)
-        self.state = create_state(project_name, Path(workspace), Path(code_root))
+        self.state = create_state(
+            project_name,
+            Path(workspace),
+            Path(code_root),
+            preferred_technology=preferred_technology,
+        )
         self.sdk_base_url = sdk_base_url
         self.upload = widgets.FileUpload(accept="", multiple=True, description=self.translator("app.select_files"),
                                          layout=widgets.Layout(width="100%"))

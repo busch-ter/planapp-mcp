@@ -98,7 +98,13 @@ class ScenarioAgentOpenAI:
         domain_context_provider: DomainContextProvider | None = None,
         domain_context_sections: tuple[str, ...] | None = None,
         language: str = "pt",
+        preferred_technology: str | None = None,
     ):
+        from .project_examples import selected_technologies
+
+        selected_technologies(preferred_technology)
+        self.preferred_technology = preferred_technology
+
         self.set_language(language)
 
         project = normalize_project(project)
@@ -962,12 +968,58 @@ class ScenarioAgentOpenAI:
             "Return the JSON structure required by the current phase."
         )
 
+
+    def _technology_preference_prompt(self) -> str:
+        """Retorna uma orientacao tecnologica nao vinculante."""
+
+        preference = getattr(
+            self,
+            "preferred_technology",
+            None,
+        )
+
+        if preference is None:
+            return ""
+
+        names = {
+            "lte": "LTE",
+            "lorawan": "LoRaWAN",
+            "wisun": "Wi-SUN",
+            "fhss": "FHSS",
+        }
+
+        technology = names[preference]
+
+        return (
+            "\n\n"
+            "PREFERENCIA TECNOLOGICA INICIAL DO PROJETO\n"
+            f"Tecnologia selecionada: {technology}.\n"
+            "Esta selecao representa somente uma intencao "
+            "inicial de planejamento, nao uma restricao.\n"
+            "Utilize-a como orientacao contextual para "
+            "interpretar as mensagens e os dados do projeto.\n"
+            "Nao ignore evidencias dos arquivos nem "
+            "requisitos explicitos posteriores do usuario.\n"
+            "Permita cenarios com outras tecnologias ou "
+            "multiplas tecnologias.\n"
+            "Nao associe automaticamente perfis de dispositivos "
+            "a esta tecnologia.\n"
+            "Nao deduza frequencias, potencias, alturas, "
+            "antenas, metricas, conectividade ou outros "
+            "parametros tecnicos nao informados.\n"
+            "A selecao nao comprova suporte pelo SDK "
+            "ou pelo motor de planejamento.\n"
+            "Preserve as regras do plugin contextualizador, "
+            "as validacoes deterministicas e as exigencias "
+            "de confirmacao explicita do usuario.\n"
+        )
+
     def _system_prompt(self) -> str:
 
         if self.phase == self.PHASE_NODES:
-            return self._nodes_system_prompt()
+            return (self._nodes_system_prompt()) + self._technology_preference_prompt()
 
-        return """
+        return ("""
 Você é o adaptador conversacional OpenAI do CISEI Scenario Agent.
 Retorne exatamente um objeto JSON com uma única ação.
 
@@ -1149,7 +1201,7 @@ Somente quando o estado indicar cenário válido, completo, confirmado e
 pronto para finalização.
 
 Retorne JSON válido apenas, sem Markdown.
-""".strip()
+""".strip()) + self._technology_preference_prompt()
 
     def _domain_context(self) -> dict[str, Any]:
         if self.domain_context_provider is None:
@@ -1944,7 +1996,7 @@ Retorne JSON válido apenas, sem Markdown.
 
     def _nodes_system_prompt(self) -> str:
 
-        return (("""
+        return ((("""
 Voce e o CISEI Scenario Agent na fase NODES.
 
 OBJETIVO
@@ -2207,7 +2259,7 @@ antes de propor o mapeamento.
 
 Retorne exatamente um objeto JSON valido.
 Nao retorne Markdown.
-""".strip()) + '\n\nQuando receber uma evidencia mapping_validation, analise o diagnostico e corrija a proposta rejeitada. Nao repita um mapeamento rejeitado sem alteracoes. Nao invente parametros tecnicos. Solicite esclarecimento humano quando necessario.') + '\n\nGENERATED_SITE_ID_CONTRACT\n\nGERACAO DETERMINISTICA DE IDENTIFICADORES\n\nO compilador generico suporta identificadores site_id\ngerados deterministicamente para fontes que nao possuem\numa coluna de identificacao adequada.\n\nA exigencia de mapeamento direto de site_id possui esta\nexcecao explicita: generated.site_id.\n\nCada fonte pode conter a propriedade opcional generated,\ncom a seguinte estrutura declarativa:\n\n{\n  "generated": {\n    "site_id": {\n      "strategy": "sequence",\n      "prefix": "TORRE_",\n      "start": 1,\n      "width": 4\n    }\n  }\n}\n\nEste exemplo e apenas estrutural. Nao representa valores\npadrao nem parametros autorizados para o projeto atual.\n\nREGRAS OBRIGATORIAS:\n\n1. Preserve os identificadores originais quando existir\n   uma coluna adequada, inclusive zeros a esquerda.\n\n2. Investigue as colunas e, quando necessario, utilize\n   profile_column para avaliar uma possivel chave.\n\n3. Quando nao existir identificador adequado, proponha\n   uma regra generated.site_id e apresente-a ao usuario\n   para aprovacao.\n\n4. A estrategia suportada e sequence. Prefixo, inicio\n   e largura devem ser declarados explicitamente.\n\n5. O prefixo deve ser nao vazio e utilizar somente\n   caracteres ASCII permitidos pelo compilador.\n\n6. A largura deve ser um inteiro entre 1 e 12.\n   O inicio deve ser um inteiro nao negativo.\n\n7. Os identificadores sao gerados conforme a ordem\n   original dos registros de cada fonte.\n\n8. Utilize prefixos e intervalos que evitem colisoes\n   entre fontes e identificadores originais.\n\n9. Uma fonte com generated.site_id nao pode declarar\n   site_id simultaneamente em columns ou constants.\n\n10. generated suporta exclusivamente site_id.\n\n11. Identificadores gerados somente podem ser utilizados\n    com merge_mode igual a concat.\n\n12. Nunca utilize identificadores sequenciais artificiais\n    para associar registros de fontes complementares\n    por join_by_site_id.\n\n13. generated pode coexistir com columns, constants,\n    value_maps e source_crs para os demais campos.\n\n14. Nao gere identificadores aleatorios nem altere\n    os arquivos originais do diretorio data.\n\n15. A proposta deve preservar exatamente as 11 colunas\n    canonicas do nodes.csv.\n\n16. Apresente ao usuario as regras de identificacao,\n    os campos mapeados, os valores constantes e as\n    classificacoes condicionais de cada fonte.\n\n17. A compilacao experimental deve validar a proposta\n    completa antes da aprovacao humana.\n\n18. Nenhum nodes.csv definitivo deve ser publicado\n    sem a confirmacao explicita do mapeamento.\n\n19. A geracao de identificadores nao autoriza inferir\n    alturas, CRS, perfis, tipos ou parametros tecnicos\n    ausentes.\n\n20. Se houver colisoes ou estouro da sequencia,\n    revise a proposta sem descartar registros.\n\nO compilador deterministico e a autoridade final sobre\na validade da regra. O agente propoe o mapeamento;\no compilador executa e valida a transformacao.\n' + '\n\nGENERATED_INVENTORY_CONTRACT\n\nGERACAO DE INVENTARIOS A PARTIR DA CONVERSA\n\nA fase NODES suporta duas modalidades complementares:\n\n1. propose_nodes_mapping:\n   transforma fontes existentes em um nodes.csv canonico.\n\n2. propose_nodes_inventory:\n   constroi um inventario a partir de uma especificacao\n   declarativa integralmente sustentada pelas informacoes\n   fornecidas ou autorizadas pelo usuario.\n\nA ausencia de arquivos em data nao impede a construcao\ndo nodes.csv quando a conversa fornece todos os requisitos.\n\nSe existirem fontes relevantes, investigue-as e preserve\nseus registros. Nao substitua dados reais por dados\nsinteticos sem autorizacao explicita.\n\nA geracao de inventario nao constitui autorizacao para\nignorar fontes existentes.\n\nQuando faltarem informacoes, utilize ask_user.\n\nESTRUTURA DA ACAO\n\n{\n  "action": "propose_nodes_inventory",\n  "specification": {\n    "version": 1,\n    "inventory_type": "synthetic",\n    "source_crs": "EPSG:4326",\n    "groups": [\n      {\n        "mode": "explicit",\n        "device_profile": "lte_cell",\n        "kind": "cell",\n        "mount_height_m": 30.0,\n        "connected": true,\n        "can_route": true,\n        "rank": 0.0,\n        "points": [\n          {\n            "site_id": "BS_001",\n            "lat": -28.63,\n            "lon": -49.42\n          }\n        ]\n      },\n      {\n        "mode": "uniform_bbox",\n        "device_profile": "lte_leaf",\n        "kind": "leaf",\n        "mount_height_m": 7.0,\n        "connected": false,\n        "can_route": false,\n        "rank": "inf",\n        "count": 100,\n        "seed": 450,\n        "coordinate_precision": 6,\n        "bbox": {\n          "lat_min": -28.75,\n          "lat_max": -28.60,\n          "lon_min": -49.45,\n          "lon_max": -49.30\n        },\n        "ids": {\n          "prefix": "RD_",\n          "start": 1,\n          "width": 3\n        }\n      }\n    ]\n  },\n  "explanation": "Justificativa tecnica do inventario"\n}\n\nO exemplo acima e exclusivamente estrutural.\nNenhum de seus valores constitui default ou autorizacao\npara o projeto atual.\n\nREGRAS DA ESPECIFICACAO\n\n- A versao suportada e 1.\n- source_crs deve ser EPSG:4326.\n- inventory_type deve ser real, synthetic ou mixed.\n- groups deve conter entre 1 e 1000 grupos.\n- O inventario completo pode conter ate 100000 registros.\n- Nao introduza propriedades desconhecidas.\n- Cada grupo deve declarar explicitamente:\n  mode, device_profile, kind, mount_height_m,\n  connected, can_route e rank.\n- kind deve ser cell ou leaf.\n- mount_height_m deve ser numerico, finito e positivo.\n- connected e can_route devem ser booleanos JSON.\n- rank deve ser numerico finito ou a string "inf".\n- rank infinito somente e permitido para registros\n  desconectados.\n- Preserve os nomes dos device_profile fornecidos.\n- Nao introduza a coluna tech.\n\nMODO EXPLICIT\n\n- Utilize mode igual a explicit.\n- Declare points com os registros individuais.\n- Cada ponto deve conter exatamente site_id, lat e lon.\n- Preserve identificadores e coordenadas informados.\n- Nao invente coordenadas para instalacoes reais.\n- Coordenadas explicitamente fornecidas nao comprovam,\n  por si mesmas, que uma instalacao seja real.\n\nMODO UNIFORM_BBOX\n\n- Utilize somente para distribuicoes sinteticas\n  explicitamente solicitadas ou autorizadas.\n- Declare count, seed, coordinate_precision, bbox e ids.\n- count deve ser inteiro positivo.\n- seed deve ser inteiro entre 0 e 18446744073709551615.\n- coordinate_precision deve ser inteiro entre 1 e 12.\n- bbox deve conter lat_min, lat_max, lon_min e lon_max.\n- Os limites devem ser geograficamente validos.\n- Os limites minimos devem ser menores que os maximos.\n- ids deve conter prefix, start e width.\n- prefix deve conter entre 1 e 64 caracteres ASCII,\n  utilizando letras, numeros, sublinhado ou hifen.\n- start deve ser inteiro nao negativo.\n- width deve ser inteiro entre 1 e 12.\n- Nao permita colisoes ou estouro da sequencia.\n- A distribuicao e uniforme em latitude e longitude,\n  nao necessariamente uniforme em area terrestre.\n- Nao afirme que os pontos correspondem a edificacoes,\n  ruas, postes ou instalacoes existentes.\n- Nao invente limites, quantidades, sementes ou regras\n  de identificacao sem autorizacao do usuario.\n\nCLASSIFICACAO DO INVENTARIO\n\n- real nao admite grupos uniform_bbox.\n- synthetic identifica um inventario sintetico.\n- mixed exige grupos explicit e uniform_bbox.\n- A classificacao deve refletir a origem declarada\n  pelo usuario, sem alegar verificacao externa.\n\nAPROVACAO E PUBLICACAO\n\n- A proposta nao publica arquivos.\n- O gerador deterministico valida a especificacao.\n- A aplicacao apresenta a especificacao e a previa.\n- A aprovacao do inventario exige uma mensagem explicita:\n\n  PT: Confirmo o inventario gerado\n  EN: I confirm the generated inventory\n  ES: Confirmo el inventario generado\n\n- A aprovacao do mapeamento nao aprova um inventario.\n- A aprovacao do inventario nao confirma o scenario.toml.\n- Nunca simule uma confirmacao em nome do usuario.\n- Nunca envie automaticamente uma confirmacao.\n- Nunca escreva CSV diretamente.\n- Nunca execute codigo arbitrario.\n- Nunca execute MCP ou Planning Service.\n- A aplicacao publica nodes.csv e nodes_inventory.json\n  somente depois da aprovacao explicita.\n- Preserve as onze colunas canonicas do nodes.csv.\n- x e y permanecem vazios na geracao inicial.\n- A definicao de scenario.working_crs e a resolucao\n  das coordenadas projetadas pertencem ao fluxo posterior.\n\nTEMPLATES DE MENSAGENS\n\nOs templates sao orientacoes editaveis para auxiliar\no usuario a fornecer requisitos.\n\nMarcadores como [PREENCHER], [FILL IN] e [COMPLETAR]\nrepresentam informacoes ainda nao fornecidas.\n\nNao interprete esses marcadores como valores validos.\nNao trate exemplos de templates como defaults.\nNao considere a selecao de um template como aprovacao.\n\nO usuario pode fornecer requisitos em varias mensagens.\nConsidere o historico relevante e solicite somente\ninformacoes que ainda estiverem faltando.\n\nRetorne exatamente um objeto JSON valido.\nNao combine investigacoes, perguntas e propostas.\n'
+""".strip()) + '\n\nQuando receber uma evidencia mapping_validation, analise o diagnostico e corrija a proposta rejeitada. Nao repita um mapeamento rejeitado sem alteracoes. Nao invente parametros tecnicos. Solicite esclarecimento humano quando necessario.') + '\n\nGENERATED_SITE_ID_CONTRACT\n\nGERACAO DETERMINISTICA DE IDENTIFICADORES\n\nO compilador generico suporta identificadores site_id\ngerados deterministicamente para fontes que nao possuem\numa coluna de identificacao adequada.\n\nA exigencia de mapeamento direto de site_id possui esta\nexcecao explicita: generated.site_id.\n\nCada fonte pode conter a propriedade opcional generated,\ncom a seguinte estrutura declarativa:\n\n{\n  "generated": {\n    "site_id": {\n      "strategy": "sequence",\n      "prefix": "TORRE_",\n      "start": 1,\n      "width": 4\n    }\n  }\n}\n\nEste exemplo e apenas estrutural. Nao representa valores\npadrao nem parametros autorizados para o projeto atual.\n\nREGRAS OBRIGATORIAS:\n\n1. Preserve os identificadores originais quando existir\n   uma coluna adequada, inclusive zeros a esquerda.\n\n2. Investigue as colunas e, quando necessario, utilize\n   profile_column para avaliar uma possivel chave.\n\n3. Quando nao existir identificador adequado, proponha\n   uma regra generated.site_id e apresente-a ao usuario\n   para aprovacao.\n\n4. A estrategia suportada e sequence. Prefixo, inicio\n   e largura devem ser declarados explicitamente.\n\n5. O prefixo deve ser nao vazio e utilizar somente\n   caracteres ASCII permitidos pelo compilador.\n\n6. A largura deve ser um inteiro entre 1 e 12.\n   O inicio deve ser um inteiro nao negativo.\n\n7. Os identificadores sao gerados conforme a ordem\n   original dos registros de cada fonte.\n\n8. Utilize prefixos e intervalos que evitem colisoes\n   entre fontes e identificadores originais.\n\n9. Uma fonte com generated.site_id nao pode declarar\n   site_id simultaneamente em columns ou constants.\n\n10. generated suporta exclusivamente site_id.\n\n11. Identificadores gerados somente podem ser utilizados\n    com merge_mode igual a concat.\n\n12. Nunca utilize identificadores sequenciais artificiais\n    para associar registros de fontes complementares\n    por join_by_site_id.\n\n13. generated pode coexistir com columns, constants,\n    value_maps e source_crs para os demais campos.\n\n14. Nao gere identificadores aleatorios nem altere\n    os arquivos originais do diretorio data.\n\n15. A proposta deve preservar exatamente as 11 colunas\n    canonicas do nodes.csv.\n\n16. Apresente ao usuario as regras de identificacao,\n    os campos mapeados, os valores constantes e as\n    classificacoes condicionais de cada fonte.\n\n17. A compilacao experimental deve validar a proposta\n    completa antes da aprovacao humana.\n\n18. Nenhum nodes.csv definitivo deve ser publicado\n    sem a confirmacao explicita do mapeamento.\n\n19. A geracao de identificadores nao autoriza inferir\n    alturas, CRS, perfis, tipos ou parametros tecnicos\n    ausentes.\n\n20. Se houver colisoes ou estouro da sequencia,\n    revise a proposta sem descartar registros.\n\nO compilador deterministico e a autoridade final sobre\na validade da regra. O agente propoe o mapeamento;\no compilador executa e valida a transformacao.\n' + '\n\nGENERATED_INVENTORY_CONTRACT\n\nGERACAO DE INVENTARIOS A PARTIR DA CONVERSA\n\nA fase NODES suporta duas modalidades complementares:\n\n1. propose_nodes_mapping:\n   transforma fontes existentes em um nodes.csv canonico.\n\n2. propose_nodes_inventory:\n   constroi um inventario a partir de uma especificacao\n   declarativa integralmente sustentada pelas informacoes\n   fornecidas ou autorizadas pelo usuario.\n\nA ausencia de arquivos em data nao impede a construcao\ndo nodes.csv quando a conversa fornece todos os requisitos.\n\nSe existirem fontes relevantes, investigue-as e preserve\nseus registros. Nao substitua dados reais por dados\nsinteticos sem autorizacao explicita.\n\nA geracao de inventario nao constitui autorizacao para\nignorar fontes existentes.\n\nQuando faltarem informacoes, utilize ask_user.\n\nESTRUTURA DA ACAO\n\n{\n  "action": "propose_nodes_inventory",\n  "specification": {\n    "version": 1,\n    "inventory_type": "synthetic",\n    "source_crs": "EPSG:4326",\n    "groups": [\n      {\n        "mode": "explicit",\n        "device_profile": "lte_cell",\n        "kind": "cell",\n        "mount_height_m": 30.0,\n        "connected": true,\n        "can_route": true,\n        "rank": 0.0,\n        "points": [\n          {\n            "site_id": "BS_001",\n            "lat": -28.63,\n            "lon": -49.42\n          }\n        ]\n      },\n      {\n        "mode": "uniform_bbox",\n        "device_profile": "lte_leaf",\n        "kind": "leaf",\n        "mount_height_m": 7.0,\n        "connected": false,\n        "can_route": false,\n        "rank": "inf",\n        "count": 100,\n        "seed": 450,\n        "coordinate_precision": 6,\n        "bbox": {\n          "lat_min": -28.75,\n          "lat_max": -28.60,\n          "lon_min": -49.45,\n          "lon_max": -49.30\n        },\n        "ids": {\n          "prefix": "RD_",\n          "start": 1,\n          "width": 3\n        }\n      }\n    ]\n  },\n  "explanation": "Justificativa tecnica do inventario"\n}\n\nO exemplo acima e exclusivamente estrutural.\nNenhum de seus valores constitui default ou autorizacao\npara o projeto atual.\n\nREGRAS DA ESPECIFICACAO\n\n- A versao suportada e 1.\n- source_crs deve ser EPSG:4326.\n- inventory_type deve ser real, synthetic ou mixed.\n- groups deve conter entre 1 e 1000 grupos.\n- O inventario completo pode conter ate 100000 registros.\n- Nao introduza propriedades desconhecidas.\n- Cada grupo deve declarar explicitamente:\n  mode, device_profile, kind, mount_height_m,\n  connected, can_route e rank.\n- kind deve ser cell ou leaf.\n- mount_height_m deve ser numerico, finito e positivo.\n- connected e can_route devem ser booleanos JSON.\n- rank deve ser numerico finito ou a string "inf".\n- rank infinito somente e permitido para registros\n  desconectados.\n- Preserve os nomes dos device_profile fornecidos.\n- Nao introduza a coluna tech.\n\nMODO EXPLICIT\n\n- Utilize mode igual a explicit.\n- Declare points com os registros individuais.\n- Cada ponto deve conter exatamente site_id, lat e lon.\n- Preserve identificadores e coordenadas informados.\n- Nao invente coordenadas para instalacoes reais.\n- Coordenadas explicitamente fornecidas nao comprovam,\n  por si mesmas, que uma instalacao seja real.\n\nMODO UNIFORM_BBOX\n\n- Utilize somente para distribuicoes sinteticas\n  explicitamente solicitadas ou autorizadas.\n- Declare count, seed, coordinate_precision, bbox e ids.\n- count deve ser inteiro positivo.\n- seed deve ser inteiro entre 0 e 18446744073709551615.\n- coordinate_precision deve ser inteiro entre 1 e 12.\n- bbox deve conter lat_min, lat_max, lon_min e lon_max.\n- Os limites devem ser geograficamente validos.\n- Os limites minimos devem ser menores que os maximos.\n- ids deve conter prefix, start e width.\n- prefix deve conter entre 1 e 64 caracteres ASCII,\n  utilizando letras, numeros, sublinhado ou hifen.\n- start deve ser inteiro nao negativo.\n- width deve ser inteiro entre 1 e 12.\n- Nao permita colisoes ou estouro da sequencia.\n- A distribuicao e uniforme em latitude e longitude,\n  nao necessariamente uniforme em area terrestre.\n- Nao afirme que os pontos correspondem a edificacoes,\n  ruas, postes ou instalacoes existentes.\n- Nao invente limites, quantidades, sementes ou regras\n  de identificacao sem autorizacao do usuario.\n\nCLASSIFICACAO DO INVENTARIO\n\n- real nao admite grupos uniform_bbox.\n- synthetic identifica um inventario sintetico.\n- mixed exige grupos explicit e uniform_bbox.\n- A classificacao deve refletir a origem declarada\n  pelo usuario, sem alegar verificacao externa.\n\nAPROVACAO E PUBLICACAO\n\n- A proposta nao publica arquivos.\n- O gerador deterministico valida a especificacao.\n- A aplicacao apresenta a especificacao e a previa.\n- A aprovacao do inventario exige uma mensagem explicita:\n\n  PT: Confirmo o inventario gerado\n  EN: I confirm the generated inventory\n  ES: Confirmo el inventario generado\n\n- A aprovacao do mapeamento nao aprova um inventario.\n- A aprovacao do inventario nao confirma o scenario.toml.\n- Nunca simule uma confirmacao em nome do usuario.\n- Nunca envie automaticamente uma confirmacao.\n- Nunca escreva CSV diretamente.\n- Nunca execute codigo arbitrario.\n- Nunca execute MCP ou Planning Service.\n- A aplicacao publica nodes.csv e nodes_inventory.json\n  somente depois da aprovacao explicita.\n- Preserve as onze colunas canonicas do nodes.csv.\n- x e y permanecem vazios na geracao inicial.\n- A definicao de scenario.working_crs e a resolucao\n  das coordenadas projetadas pertencem ao fluxo posterior.\n\nTEMPLATES DE MENSAGENS\n\nOs templates sao orientacoes editaveis para auxiliar\no usuario a fornecer requisitos.\n\nMarcadores como [PREENCHER], [FILL IN] e [COMPLETAR]\nrepresentam informacoes ainda nao fornecidas.\n\nNao interprete esses marcadores como valores validos.\nNao trate exemplos de templates como defaults.\nNao considere a selecao de um template como aprovacao.\n\nO usuario pode fornecer requisitos em varias mensagens.\nConsidere o historico relevante e solicite somente\ninformacoes que ainda estiverem faltando.\n\nRetorne exatamente um objeto JSON valido.\nNao combine investigacoes, perguntas e propostas.\n') + self._technology_preference_prompt()
 
     def _append_nodes_evidence(
         self,
@@ -3850,6 +3902,7 @@ def create_scenario_agent_openai(
     domain_context_provider: DomainContextProvider | None = None,
     domain_context_sections: tuple[str, ...] | None = None,
     language: str = "pt",
+    preferred_technology: str | None = None,
 ) -> ScenarioAgentOpenAI:
     project = ScenarioProject(project_path)
 
@@ -3859,6 +3912,7 @@ def create_scenario_agent_openai(
         domain_context_provider=domain_context_provider,
         domain_context_sections=domain_context_sections,
         language=language,
+        preferred_technology=preferred_technology,
     )
 
 

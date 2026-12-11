@@ -105,6 +105,8 @@
   "builder.select_project": "Select a project",
   "builder.structural_check_failed": "Validation failed:",
   "builder.structural_check_ok": "Files passed structural validation.",
+  "builder.technology": "Technology",
+  "builder.technology_unspecified": "Unspecified / Multiple technologies",
   "builder.title": "CISEI - Scenario Builder",
   "builder.transaction_recovered": "Scenario transaction successfully recovered.",
   "builder.unauthorized_file": "Unauthorized file: {name}",

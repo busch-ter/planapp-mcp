@@ -19,3 +19,4 @@ class BuilderState:
     validated_rows: list = field(default_factory=list)
     inventory_sha256: str | None = None
     inventory_provenance: dict | None = None
+    preferred_technology: str | None = None

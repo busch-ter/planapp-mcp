@@ -105,6 +105,8 @@
   "builder.select_project": "Selecione um projeto",
   "builder.structural_check_failed": "Verificação não aprovada:",
   "builder.structural_check_ok": "Arquivos aprovados na verificação estrutural.",
+  "builder.technology": "Tecnologia",
+  "builder.technology_unspecified": "Não definida / Múltiplas tecnologias",
   "builder.title": "CISEI - Construtor de Cenários",
   "builder.transaction_recovered": "Transação de cenário recuperada com sucesso.",
   "builder.unauthorized_file": "Arquivo não autorizado: {name}",

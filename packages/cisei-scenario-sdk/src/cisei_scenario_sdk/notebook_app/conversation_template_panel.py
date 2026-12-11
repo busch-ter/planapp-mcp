@@ -635,6 +635,9 @@ class ConversationTemplatePanel:
         if self.phase == TemplatePhase.NODES:
             return TemplateContext(
                 project_name=self.state.project_name,
+                preferred_technology=getattr(
+                    self.state, "preferred_technology", None,
+                ),
                 language=self.translator.language,
                 phase=TemplatePhase.NODES,
                 source_availability=detect_source_availability(
@@ -664,6 +667,9 @@ class ConversationTemplatePanel:
 
         context = TemplateContext(
             project_name=self.state.project_name,
+            preferred_technology=getattr(
+                self.state, "preferred_technology", None,
+            ),
             language=self.translator.language,
             phase=TemplatePhase.SCENARIO,
             source_availability=detect_source_availability(

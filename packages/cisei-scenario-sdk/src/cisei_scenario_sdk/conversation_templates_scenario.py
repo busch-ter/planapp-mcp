@@ -758,6 +758,135 @@ def _explicit_technology_assignments(
     )
 
 
+
+
+def _scenario_technology_guidance(
+    context: TemplateContext,
+) -> str:
+    """Contextualiza a preferencia sem substituir evidencias."""
+
+    preference = context.preferred_technology
+
+    if preference is None:
+        return ""
+
+    language = context.language
+    evidence = context.technology_evidence
+
+    label = _TECH_LABELS[preference]
+
+    translations = {
+        "pt": {
+            "initial": (
+                "Preferência tecnológica inicial: {technology}."
+            ),
+            "clarification": (
+                "Esta preferência não resolve automaticamente "
+                "os perfis ambíguos do inventário. "
+                "Solicite a associação explícita entre cada "
+                "perfil não resolvido e sua tecnologia."
+            ),
+            "compatible": (
+                "A preferência inicial é compatível com as "
+                "tecnologias identificadas no inventário. "
+                "Considere-a apenas como orientação contextual."
+            ),
+            "different": (
+                "A preferência inicial difere das tecnologias "
+                "identificadas no inventário. "
+                "Priorize as evidências disponíveis e solicite "
+                "esclarecimento sobre eventuais divergências."
+            ),
+            "rules": (
+                "Não restrinja o cenário a uma única tecnologia. "
+                "Não altere automaticamente os perfis existentes "
+                "nem presuma parâmetros técnicos. "
+                "A seleção não comprova suporte pelo motor "
+                "de planejamento. "
+                "Preserve as associações explícitas e as "
+                "validações do cenário."
+            ),
+        },
+        "en": {
+            "initial": (
+                "Initial technology preference: {technology}."
+            ),
+            "clarification": (
+                "This preference does not automatically resolve "
+                "ambiguous inventory profiles. "
+                "Request an explicit association between each "
+                "unresolved profile and its technology."
+            ),
+            "compatible": (
+                "The initial preference is consistent with "
+                "the technologies identified in the inventory. "
+                "Use it only as contextual guidance."
+            ),
+            "different": (
+                "The initial preference differs from the "
+                "technologies identified in the inventory. "
+                "Prioritize available evidence and request "
+                "clarification about any discrepancies."
+            ),
+            "rules": (
+                "Do not restrict the scenario to a single technology. "
+                "Do not automatically change existing profiles "
+                "or assume technical parameters. "
+                "The selection does not establish planning "
+                "engine support. "
+                "Preserve explicit associations and "
+                "scenario validations."
+            ),
+        },
+        "es": {
+            "initial": (
+                "Preferencia tecnológica inicial: {technology}."
+            ),
+            "clarification": (
+                "Esta preferencia no resuelve automáticamente "
+                "los perfiles ambiguos del inventario. "
+                "Solicite una asociación explícita entre cada "
+                "perfil no resuelto y su tecnología."
+            ),
+            "compatible": (
+                "La preferencia inicial es compatible con "
+                "las tecnologías identificadas en el inventario. "
+                "Utilícela únicamente como orientación contextual."
+            ),
+            "different": (
+                "La preferencia inicial difiere de las tecnologías "
+                "identificadas en el inventario. "
+                "Priorice las evidencias disponibles y solicite "
+                "aclaraciones sobre posibles discrepancias."
+            ),
+            "rules": (
+                "No restrinja el escenario a una sola tecnología. "
+                "No modifique automáticamente los perfiles "
+                "existentes ni presuponga parámetros técnicos. "
+                "La selección no demuestra compatibilidad "
+                "con el motor de planificación. "
+                "Preserve las asociaciones explícitas y "
+                "las validaciones del escenario."
+            ),
+        },
+    }
+
+    texts = translations[language]
+
+    if evidence.requires_clarification:
+        status = "clarification"
+    elif preference in evidence.technologies:
+        status = "compatible"
+    else:
+        status = "different"
+
+    return "\n".join((
+        texts["initial"].format(technology=label),
+        texts[status],
+        texts["rules"],
+    ))
+
+
 def build_scenario_sequence(
     context: TemplateContext,
 ) -> TemplateSequence:
@@ -794,14 +923,22 @@ def build_scenario_sequence(
 
         title, text = translations[language]
 
+        rendered_text = text.format(
+            fill=fill,
+            **values,
+        )
+
+        if message_id in ("overview", "clarify"):
+            guidance = _scenario_technology_guidance(context)
+
+            if guidance:
+                rendered_text += "\n\n" + guidance
+
         messages.append(
             TemplateMessage(
                 message_id=f"scenario.{message_id}",
                 title=title,
-                text=text.format(
-                    fill=fill,
-                    **values,
-                ),
+                text=rendered_text,
                 requires_user_input=requires_input,
                 requires_review=requires_review,
             )

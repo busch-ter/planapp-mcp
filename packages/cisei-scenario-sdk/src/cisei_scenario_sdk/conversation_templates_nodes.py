@@ -735,6 +735,101 @@ _SEQUENCE_IDS = {
 }
 
 
+
+
+def _nodes_technology_guidance(
+    context: TemplateContext,
+) -> str:
+    """Orientacao editavel, sem inferencia de parametros."""
+
+    technology = context.preferred_technology
+
+    if technology is None:
+        return ""
+
+    labels = {
+        "lte": "LTE",
+        "lorawan": "LoRaWAN",
+        "wisun": "Wi-SUN",
+        "fhss": "FHSS",
+    }
+
+    roles = {
+        "lte": {
+            "pt": "estações-base e dispositivos remotos",
+            "en": "base stations and remote devices",
+            "es": "estaciones base y dispositivos remotos",
+        },
+        "lorawan": {
+            "pt": "gateways e dispositivos finais",
+            "en": "gateways and end devices",
+            "es": "gateways y dispositivos finales",
+        },
+        "wisun": {
+            "pt": "gateways, roteadores e dispositivos finais",
+            "en": "gateways, routers and end devices",
+            "es": "gateways, routers y dispositivos finales",
+        },
+        "fhss": {
+            "pt": "concentradores e terminais",
+            "en": "concentrators and terminals",
+            "es": "concentradores y terminales",
+        },
+    }
+
+    language = context.language
+    label = labels[technology]
+    examples = roles[technology][language]
+
+    translations = {
+        "pt": (
+            "Preferência tecnológica inicial: {technology}.\n"
+            "Considere, quando aplicável à arquitetura pretendida, "
+            "perfis como {roles}.\n"
+            "Identifique os perfis efetivamente necessários a partir "
+            "dos dados e das informações que eu fornecer.\n"
+            "Esta preferência não restringe o projeto a uma única "
+            "tecnologia nem autoriza assumir parâmetros técnicos.\n"
+            "Não presuma quantidades, coordenadas, alturas, "
+            "conectividade, capacidade de roteamento ou rank.\n"
+            "Preserve o esquema canônico do nodes.csv.\n"
+            "A seleção não comprova suporte pelo motor de planejamento."
+        ),
+        "en": (
+            "Initial technology preference: {technology}.\n"
+            "Where applicable to the intended architecture, "
+            "consider profiles such as {roles}.\n"
+            "Identify the actual profiles required from the data "
+            "and information I provide.\n"
+            "This preference does not restrict the project to a "
+            "single technology or authorize technical assumptions.\n"
+            "Do not assume quantities, coordinates, heights, "
+            "connectivity, routing capability or rank.\n"
+            "Preserve the canonical nodes.csv schema.\n"
+            "The selection does not establish planning engine support."
+        ),
+        "es": (
+            "Preferencia tecnológica inicial: {technology}.\n"
+            "Cuando corresponda a la arquitectura prevista, "
+            "considere perfiles como {roles}.\n"
+            "Identifique los perfiles realmente necesarios a partir "
+            "de los datos y la información que yo proporcione.\n"
+            "Esta preferencia no restringe el proyecto a una sola "
+            "tecnología ni autoriza asumir parámetros técnicos.\n"
+            "No presuponga cantidades, coordenadas, alturas, "
+            "conectividad, capacidad de enrutamiento ni rank.\n"
+            "Preserve el esquema canónico de nodes.csv.\n"
+            "La selección no demuestra compatibilidad con el "
+            "motor de planificación."
+        ),
+    }
+
+    return translations[language].format(
+        technology=label,
+        roles=examples,
+    )
+
+
 def build_nodes_sequence(
     context: TemplateContext,
 ) -> TemplateSequence:
@@ -768,6 +863,22 @@ def build_nodes_sequence(
                 requires_review=requires_review,
             )
         )
+
+    guidance = _nodes_technology_guidance(context)
+
+    if guidance and messages:
+        from dataclasses import replace
+
+        first = messages[0]
+
+        if first.message_id in (
+            "nodes.inspect",
+            "nodes.inventory",
+        ):
+            messages[0] = replace(
+                first,
+                text=first.text + "\n\n" + guidance,
+            )
 
     return TemplateSequence(
         sequence_id=(

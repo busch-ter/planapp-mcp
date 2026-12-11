@@ -48,6 +48,23 @@ def launch(intro=None):
     mode = widgets.RadioButtons(options=[(translator("builder.existing_project"), "existing"), (translator("builder.new_project"), "new")], description=translator("builder.mode") + ":")
     projects = widgets.Dropdown(description=translator("common.project") + ":", layout=widgets.Layout(width="95%"))
     new_name = widgets.Text(description=translator("builder.project_name") + ":", placeholder=translator("builder.new_project_name"), layout=widgets.Layout(width="95%"))
+    def technology_options():
+        return [
+            (translator("builder.technology_unspecified"), None),
+            ("LTE", "lte"),
+            ("LoRaWAN", "lorawan"),
+            ("Wi-SUN", "wisun"),
+            ("FHSS", "fhss"),
+        ]
+
+    technology = widgets.Dropdown(
+        options=technology_options(),
+        value=None,
+        description=translator("builder.technology") + ":",
+        layout=widgets.Layout(width="95%"),
+        style={"description_width": "initial"},
+    )
+
     refresh = widgets.Button(description=translator("builder.refresh_projects"))
     open_project = widgets.Button(description=translator("builder.open_project"), button_style="success")
     status = widgets.Output()
@@ -101,6 +118,7 @@ def launch(intro=None):
         projects.layout.display = "" if mode.value == "existing" else "none"
         refresh.layout.display = "" if mode.value == "existing" else "none"
         new_name.layout.display = "" if mode.value == "new" else "none"
+        technology.layout.display = "" if mode.value == "new" else "none"
 
     def activate_project(_):
         nonlocal PROJECT_NAME, app
@@ -117,8 +135,31 @@ def launch(intro=None):
                 if target.is_symlink() or target.resolve().parent != root:
                     raise ValueError(translator("builder.invalid_project_path"))
                 if mode.value == "new":
+                    from cisei_scenario_sdk.project_examples import (
+                        install_project_examples,
+                        selected_technologies,
+                    )
+
+                    selected_technologies(technology.value)
+
                     root.mkdir(parents=True, exist_ok=True)
                     target.mkdir(exist_ok=False)
+
+                    try:
+                        install_project_examples(
+                            target,
+                            technology.value,
+                        )
+                    except Exception:
+                        # Remove somente o diretorio recem-criado
+                        # se estiver completamente vazio.
+                        # Nunca remove arquivos ou subdiretorios.
+                        try:
+                            target.rmdir()
+                        except OSError:
+                            pass
+                        raise
+
                 elif not target.is_dir():
                     raise ValueError(translator("builder.project_not_found"))
                 from cisei_scenario_sdk.nodes_transaction import (
@@ -146,6 +187,11 @@ def launch(intro=None):
                     sdk_base_url="http://cisei-planning-stack-network-service-1:8080",
                     on_project_files_changed=update_planning,
                     translator=translator,
+                    preferred_technology=(
+                        technology.value
+                        if mode.value == "new"
+                        else None
+                    ),
                 )
                 with app_output:
                     clear_output()
@@ -153,7 +199,7 @@ def launch(intro=None):
                 PROJECT_NAME = name
                 app = candidate
                 sync_project_browser(PROJECT_NAME)
-                for control in (mode, projects, new_name, refresh, open_project):
+                for control in (mode, projects, new_name, technology, refresh, open_project):
                     control.disabled = True
                 print(translator("builder.active_project", path=target))
                 update_planning()
@@ -515,6 +561,7 @@ def launch(intro=None):
 
         selected_mode = mode.value
         selected_project = projects.value
+        selected_technology = technology.value
 
         mode.description = translator("builder.mode") + ":"
         mode.options = [
@@ -537,6 +584,10 @@ def launch(intro=None):
 
         new_name.description = translator("builder.project_name") + ":"
         new_name.placeholder = translator("builder.new_project_name")
+
+        technology.description = translator("builder.technology") + ":"
+        technology.options = technology_options()
+        technology.value = selected_technology
         refresh.description = translator("builder.refresh_projects")
         open_project.description = translator("builder.open_project")
         check_button.description = translator("builder.check_files")
@@ -571,6 +622,6 @@ def launch(intro=None):
             ),
         )
 
-    _active_interface = widgets.VBox([language_header, mode, projects, new_name, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output])
+    _active_interface = widgets.VBox([language_header, mode, projects, new_name, technology, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output])
     _active_interface_intro = intro
     display(_active_interface)

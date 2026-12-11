@@ -5,17 +5,28 @@ from .state import BuilderState
 from .provenance import update_preparation_report
 
 
-def create_state(name: str, workspace: Path, code_root: Path) -> BuilderState:
+def create_state(
+    name: str,
+    workspace: Path,
+    code_root: Path,
+    *,
+    preferred_technology: str | None = None,
+) -> BuilderState:
     name = str(name).strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or ".." in name:
         raise ValueError("Nome de projeto inválido.")
+    from cisei_scenario_sdk.project_examples import selected_technologies
+
+    selected_technologies(preferred_technology)
+
     workspace = Path(workspace)
     project_root = workspace / "projects" / name
     data_root = project_root / "data"
     data_root.mkdir(parents=True, exist_ok=True)
     return BuilderState(workspace, Path(code_root), name, project_root, data_root,
                         project_root / "nodes.csv", project_root / "scenario.toml",
-                        NodesCompiler(project_root))
+                        NodesCompiler(project_root),
+                        preferred_technology=preferred_technology)
 
 
 def prepare_nodes(state: BuilderState, *, translator=None) -> bool:

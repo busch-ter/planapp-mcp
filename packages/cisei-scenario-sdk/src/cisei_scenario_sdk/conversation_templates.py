@@ -118,8 +118,13 @@ class TemplateContext:
     nodes_valid: bool
     profiles: tuple[ProfileSummary, ...] = ()
     technology_assignments: tuple[tuple[str, str], ...] = ()
+    preferred_technology: str | None = None
 
     def __post_init__(self) -> None:
+        from .project_examples import selected_technologies
+
+        selected_technologies(self.preferred_technology)
+
         if not self.project_name.strip():
             raise ValueError("Project name cannot be empty")
 

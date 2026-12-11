@@ -137,6 +137,7 @@ def initialize_agent(state, *, translator=None):
         state.project_root,
         domain_context_provider=provider,
         language=t.language,
+        preferred_technology=state.preferred_technology,
     )
 
     state.agent = agent
