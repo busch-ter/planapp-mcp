@@ -13,7 +13,7 @@ import uuid
 
 from pathlib import Path
 
-from ..i18n import Translator, SUPPORTED_LANGUAGES
+from ..i18n import Translator
 from .language_selector import LanguageSelector
 
 
@@ -72,17 +72,8 @@ def consume_planning_context(workspace=None):
         ):
             return {}
 
-        language = payload.get("language", "pt")
-
-        if (
-            not isinstance(language, str)
-            or language not in SUPPORTED_LANGUAGES
-        ):
-            language = "pt"
-
         return {
             "project": project,
-            "language": language,
         }
 
     except (ValueError, TypeError, KeyError, OSError):
@@ -214,6 +205,74 @@ class NotebookIntro:
         self.widget.close()
 
 
+
+
+# Textos fixos do notebook de planejamento.
+_PLANNER_TEXTS = {'intro.planner.markdown': '# CISEI Planning and Link Inspection\n'
+                           '\n'
+                           'Execute as etapas '
+                           'individualmente, na ordem apresentada.',
+ 'planner.stage.candidates': 'Construir enlaces candidatos',
+ 'planner.stage.inspect_candidates': 'Inspecionar enlaces candidatos',
+ 'planner.stage.metrics': 'Calcular métricas',
+ 'planner.stage.solve': 'Executar planejamento',
+ 'planner.stage.evaluate': 'Avaliar e salvar resultados',
+ 'planner.stage.visualize': 'Visualizar rede planejada',
+ 'planner.stage.inspect_solution': 'Inspecionar enlaces planejados',
+ 'planner.stage.finish': 'Finalizar'}
+
+
+class PlannerNotebookIntro:
+    """Introdução fixa em português, sem internacionalização."""
+
+    def __init__(self, planning_context=None):
+        self.kind = "planner"
+        self._closed = False
+
+        self.planning_context = dict(
+            planning_context or {}
+        )
+
+        self.output = widgets.Output()
+
+        self.widget = widgets.VBox(
+            [self.output],
+            layout=widgets.Layout(width="100%"),
+        )
+
+        self.refresh()
+
+    def refresh(self):
+        with self.output:
+            clear_output(wait=True)
+            display(
+                Markdown(
+                    _PLANNER_TEXTS["intro.planner.markdown"]
+                )
+            )
+
+    def show_heading(self, key):
+        display(
+            widgets.HTML(
+                value="<h2>"
+                + escape(_PLANNER_TEXTS[key])
+                + "</h2>"
+            )
+        )
+
+    def show(self):
+        display(self.widget)
+        return self
+
+    def close(self):
+        if self._closed:
+            return
+
+        self._closed = True
+        self.output.close()
+        self.widget.close()
+
+
 # Uma introducao por tipo de notebook e por kernel.
 _active_intros = {}
 
@@ -226,21 +285,16 @@ def launch_intro(kind, language="pt"):
         return existing.show()
 
 
-    context = {}
-
     if kind == "planner":
-        context = consume_planning_context()
-
-        language = context.get(
-            "language",
-            language,
+        intro = PlannerNotebookIntro(
+            planning_context=consume_planning_context(),
         )
-
-    intro = NotebookIntro(
-        kind=kind,
-        language=language,
-        planning_context=context,
-    )
+    else:
+        intro = NotebookIntro(
+            kind=kind,
+            language=language,
+            planning_context={},
+        )
 
     _active_intros[kind] = intro
 

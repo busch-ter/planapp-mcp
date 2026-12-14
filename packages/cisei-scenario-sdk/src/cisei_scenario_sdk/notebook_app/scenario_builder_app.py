@@ -502,7 +502,6 @@ def launch(intro=None):
                                 {
                                     "project": p.name,
                                     "created": time.time(),
-                                    "language": translator.language,
                                 },
                                 f,
                             )

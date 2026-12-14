@@ -307,42 +307,8 @@ class PlanningGuardTests(unittest.TestCase):
             1,
         )
 
-        helper_names = {
-            "_current_language",
-            "_remember_view",
-        }
-
-        helpers = [
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in helper_names
-        ]
-
-        self.assertEqual(
-            {node.name for node in helpers},
-            helper_names,
-        )
-
-        helper_names = {
-            "_current_language",
-            "_remember_view",
-        }
-
-        helpers = [
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef)
-            and node.name in helper_names
-        ]
-
-        self.assertEqual(
-            {node.name for node in helpers},
-            helper_names,
-        )
-
         module = ast.Module(
-            body=helpers + [functions[0]],
+            body=[functions[0]],
             type_ignores=[],
         )
 
@@ -361,7 +327,6 @@ class PlanningGuardTests(unittest.TestCase):
             "PlanningClient": Mock(),
             "PlanningProject": Mock(),
             "plot_network": Mock(),
-            "_planner_views": {},
         }
 
         namespace[
@@ -426,28 +391,17 @@ class PlanningGuardTests(unittest.TestCase):
             limit_m=10000,
         )
 
-        namespace[
-            "plot_network"
-        ].assert_called_once()
+        scenario.export_result.assert_called_once_with()
 
-        self.assertEqual(
-            namespace["plot_network"].call_args.kwargs["language"],
-            "pt",
+        namespace["plot_network"].assert_called_once_with(
+            scenario.export_result.return_value,
+            kind="candidate",
+            save_path=self.root / "candidate_network.html",
         )
 
-        self.assertIs(
-            namespace["_planner_views"]["candidate_network"],
-            namespace["plot_network"].return_value,
-        )
-
-        self.assertEqual(
-            namespace["plot_network"].call_args.kwargs["language"],
-            "pt",
-        )
-
-        self.assertIs(
-            namespace["_planner_views"]["candidate_network"],
-            namespace["plot_network"].return_value,
+        self.assertNotIn(
+            "language",
+            namespace["plot_network"].call_args.kwargs,
         )
 
     def test_PG17_pending_transaction_never_contacts_sdk(self):

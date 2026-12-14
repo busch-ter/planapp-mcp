@@ -326,6 +326,18 @@ class PlannerAccessTests(unittest.TestCase):
             self.project.name,
         )
 
+        self.assertNotIn("language", data)
+
+        self.assertEqual(
+            set(data),
+            {"project", "created"},
+        )
+
+        self.assertIsInstance(
+            data["created"],
+            (int, float),
+        )
+
         self.assertIn(
             'data-cisei-project="test_project"',
             self.signal.value,
