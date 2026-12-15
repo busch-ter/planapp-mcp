@@ -197,6 +197,12 @@ def generate(state, *, overwrite=False, base_url, workspace, translator=None):
 
     with _locked(root):
 
+        pending = root / ".poles_transaction"
+        if pending.exists() or pending.is_symlink():
+            raise RuntimeError(
+                t("workflow.pending_inventory_transaction")
+            )
+
         pending = root / NODES_TRANSACTION
 
         if pending.exists() or pending.is_symlink():
@@ -247,9 +253,33 @@ def _generate_locked(
     if state.scenario_path.exists() and not overwrite:
         raise FileExistsError(state.scenario_path)
 
-    text = state.agent.scenario.generate_toml()
+    mesh_session = None
+    mesh_approval = None
 
+    # Identifica a modalidade pelo TOML, preservando
+    # o contrato de geracao dos cenarios convencionais.
+    text = state.agent.scenario.generate_toml()
     parsed = tomllib.loads(text)
+
+    if "mesh" in parsed:
+        mesh_session = state.conversation_session
+
+        # O TOML preliminar nao autoriza a publicacao.
+        # Para mesh, a geracao protegida e obrigatoria.
+        text = state.conversation_session.generate_toml()
+
+        mesh_session._assert_mesh_confirmation(text)
+
+        mesh_approval = dict(
+            mesh_session._mesh_confirmation
+        )
+
+        parsed = tomllib.loads(text)
+
+        if "mesh" not in parsed:
+            raise RuntimeError(
+                "Configuracao mesh alterada durante a geracao."
+            )
 
     working_crs = parsed.get(
         "scenario", {}
@@ -273,6 +303,23 @@ def _generate_locked(
             else None
         ),
     }
+
+    if mesh_approval is not None:
+        if before_digest != mesh_approval["nodes.csv"]:
+            raise RuntimeError(
+                "nodes.csv diferente do inventario confirmado."
+            )
+
+        poles_path = root / "poles.csv"
+
+        if _digest(poles_path) != mesh_approval["poles.csv"]:
+            raise RuntimeError(
+                "poles.csv diferente do inventario confirmado."
+            )
+
+        expected_before["poles.csv"] = (
+            mesh_approval["poles.csv"]
+        )
 
     # Validate the current project without modifying it.
     state.compiler.read_csv(state.nodes_path)
@@ -317,6 +364,22 @@ def _generate_locked(
             raise RuntimeError(
                 t("workflow.inventory_changed_copy")
             )
+
+        if mesh_approval is not None:
+            staged_poles = staging / "poles.csv"
+
+            shutil.copy2(
+                poles_path,
+                staged_poles,
+            )
+
+            if (
+                _digest(staged_poles)
+                != mesh_approval["poles.csv"]
+            ):
+                raise RuntimeError(
+                    "poles.csv alterado durante a copia."
+                )
 
         resolution = persist_coordinates(
             staged_nodes,
@@ -363,6 +426,29 @@ def _generate_locked(
             "nodes.csv": _digest(staged_nodes),
             "scenario.toml": _digest(staged_scenario),
         }
+
+        if mesh_approval is not None:
+            expected_after["poles.csv"] = _digest(
+                staged_poles
+            )
+
+            if (
+                expected_after["poles.csv"]
+                != mesh_approval["poles.csv"]
+            ):
+                raise RuntimeError(
+                    "Inventario de postes preparado diverge "
+                    "do inventario confirmado."
+                )
+
+            if (
+                expected_after["scenario.toml"]
+                != mesh_approval["scenario.toml"]
+            ):
+                raise RuntimeError(
+                    "TOML preparado diverge "
+                    "da especificacao confirmada."
+                )
 
         if (
             expected_after["nodes.csv"]
@@ -417,7 +503,19 @@ def _generate_locked(
                 )
             )
 
-        # Register and publish the validated pair.
+        if mesh_approval is not None:
+            mesh_session._assert_mesh_confirmation(text)
+
+            if (
+                mesh_session._mesh_confirmation
+                != mesh_approval
+            ):
+                raise RuntimeError(
+                    "Confirmacao mesh alterada "
+                    "durante a preparacao."
+                )
+
+        # Register and publish the validated artifacts.
         commit_locked(
             root,
             staging,
@@ -432,6 +530,12 @@ def _generate_locked(
         ):
             raise RuntimeError(
                 t("workflow.published_inventory_mismatch")
+            )
+
+        if mesh_approval is not None:
+            mesh_session._accept_mesh_publication(
+                approval=mesh_approval,
+                published=expected_after,
             )
 
         register_coordinate_resolution(

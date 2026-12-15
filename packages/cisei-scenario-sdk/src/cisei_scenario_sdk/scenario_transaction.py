@@ -30,6 +30,12 @@ FILES = (
     "scenario.toml",
 )
 
+MESH_FILES = (
+    "nodes.csv",
+    "poles.csv",
+    "scenario.toml",
+)
+
 
 class ScenarioTransactionError(RuntimeError):
     """Scenario publication or recovery cannot safely proceed."""
@@ -72,10 +78,46 @@ def _require_project(project: Path):
             "Invalid project directory"
         )
 
+    if _present(project / ".poles_transaction"):
+        raise ScenarioTransactionError(
+            "Pending pole transaction requires recovery."
+        )
+
     if _present(project / NODES_TRANSACTION):
         raise ScenarioTransactionError(
             "Pending inventory mapping transaction"
         )
+
+
+def _transaction_files(version):
+    if type(version) is not int:
+        raise ScenarioTransactionError(
+            "Invalid transaction version"
+        )
+
+    if version == 1:
+        return FILES
+
+    if version == 2:
+        return MESH_FILES
+
+    raise ScenarioTransactionError(
+        "Unsupported transaction version"
+    )
+
+
+def _scenario_files(directory: Path):
+    path = directory / "scenario.toml"
+
+    if path.is_symlink() or not path.is_file():
+        raise ScenarioTransactionError(
+            "Invalid scenario file"
+        )
+
+    with path.open("rb") as handle:
+        parsed = tomllib.load(handle)
+
+    return MESH_FILES if "mesh" in parsed else FILES
 
 
 def _load_manifest(transaction: Path):
@@ -106,7 +148,7 @@ def _load_manifest(transaction: Path):
 
         if (
             type(manifest["version"]) is not int
-            or manifest["version"] != 1
+            or manifest["version"] not in (1, 2)
             or manifest["approved"] is not True
         ):
             raise ValueError("Invalid approval or version")
@@ -114,10 +156,14 @@ def _load_manifest(transaction: Path):
         before = manifest["before"]
         after = manifest["after"]
 
+        files = _transaction_files(
+            manifest["version"]
+        )
+
         for section in (before, after):
             if (
                 not isinstance(section, dict)
-                or set(section) != set(FILES)
+                or set(section) != set(files)
             ):
                 raise ValueError("Invalid file identities")
 
@@ -131,6 +177,20 @@ def _load_manifest(transaction: Path):
             )
         ):
             raise ValueError("Invalid original scenario")
+
+        if "poles.csv" in files:
+            original_poles = before["poles.csv"]
+
+            if original_poles is not None:
+                if not _valid_digest(original_poles):
+                    raise ValueError(
+                        "Invalid original poles inventory"
+                    )
+
+                if original_poles != after["poles.csv"]:
+                    raise ValueError(
+                        "Existing poles inventory protected"
+                    )
 
         if not all(
             _valid_digest(value)
@@ -226,6 +286,31 @@ def _validate_pair(directory: Path):
             + ", ".join(sorted(missing))
         )
 
+    if "mesh" in parsed:
+        from .mesh_config import validate_mesh_config
+        from .poles_compiler import PolesCompiler
+
+        mesh_missing, mesh_errors = validate_mesh_config(
+            parsed
+        )
+
+        if mesh_missing or mesh_errors:
+            raise ScenarioTransactionError(
+                "Invalid mesh configuration: "
+                + "; ".join(
+                    [*mesh_missing, *mesh_errors]
+                )
+            )
+
+        PolesCompiler.validate_csv(
+            directory / "poles.csv",
+            node_ids={
+                row["site_id"]
+                for row in rows
+            },
+            device_profiles=set(devices),
+        )
+
     return len(rows)
 
 
@@ -233,7 +318,9 @@ def _check_destinations(
     project: Path,
     manifest: dict,
 ):
-    for name in FILES:
+    for name in _transaction_files(
+        manifest["version"]
+    ):
         current = _identity(project / name)
 
         before = manifest["before"][name]
@@ -340,7 +427,16 @@ def recover_locked(project_path) -> bool:
 
     manifest = _load_manifest(transaction)
 
-    for name in FILES:
+    files = _transaction_files(
+        manifest["version"]
+    )
+
+    if _scenario_files(transaction) != files:
+        raise ScenarioTransactionError(
+            "Manifest and scenario file set mismatch"
+        )
+
+    for name in files:
         if _digest(
             transaction / name
         ) != manifest["after"][name]:
@@ -353,7 +449,7 @@ def recover_locked(project_path) -> bool:
     # Check both destinations before publishing either.
     _check_destinations(project, manifest)
 
-    for name in FILES:
+    for name in files:
         _publish(
             transaction / name,
             project / name,
@@ -361,7 +457,7 @@ def recover_locked(project_path) -> bool:
             manifest["after"][name],
         )
 
-    for name in FILES:
+    for name in files:
         if _digest(
             project / name
         ) != manifest["after"][name]:
@@ -439,12 +535,16 @@ def commit_locked(
             "Invalid scenario staging directory"
         )
 
-    if set(expected_before) != set(FILES):
+    files = _scenario_files(staging)
+
+    version = 2 if files == MESH_FILES else 1
+
+    if set(expected_before) != set(files):
         raise ScenarioTransactionError(
             "Invalid original file identities"
         )
 
-    if set(expected_after) != set(FILES):
+    if set(expected_after) != set(files):
         raise ScenarioTransactionError(
             "Invalid validated file identities"
         )
@@ -455,6 +555,20 @@ def commit_locked(
         raise ScenarioTransactionError(
             "Original inventory identity required"
         )
+
+    if "poles.csv" in files:
+        original_poles = expected_before["poles.csv"]
+
+        if original_poles is not None:
+            if not _valid_digest(original_poles):
+                raise ScenarioTransactionError(
+                    "Invalid original poles identity"
+                )
+
+            if original_poles != expected_after["poles.csv"]:
+                raise ScenarioTransactionError(
+                    "Existing poles inventory protected"
+                )
 
     original_scenario = expected_before["scenario.toml"]
 
@@ -471,7 +585,7 @@ def commit_locked(
             project / "scenario.toml"
         )
 
-    for name in FILES:
+    for name in files:
         if _identity(
             project / name
         ) != expected_before[name]:
@@ -494,7 +608,7 @@ def commit_locked(
     _validate_pair(staging)
 
     manifest = {
-        "version": 1,
+        "version": version,
         "approved": True,
         "before": dict(expected_before),
         "after": dict(expected_after),
@@ -516,13 +630,13 @@ def commit_locked(
         handle.flush()
         os.fsync(handle.fileno())
 
-    for name in FILES:
+    for name in files:
         _sync_file(staging / name)
 
     _sync_directory(staging)
 
     # Check identities again before registering the journal.
-    for name in FILES:
+    for name in files:
         if _identity(
             project / name
         ) != expected_before[name]:

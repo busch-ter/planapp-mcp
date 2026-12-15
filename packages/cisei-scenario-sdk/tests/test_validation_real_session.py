@@ -334,5 +334,198 @@ class RealSessionValidationTests(unittest.TestCase):
         self.assertFalse(self.scenario_path.exists())
 
 
+    def test_RV07_real_mesh_generation_and_publication(self):
+        from cisei_scenario_sdk.project_planner import (
+            save_project_planner,
+        )
+
+        save_project_planner(self.root, "mesh")
+
+        self.nodes.write_text(
+            "site_id,device_profile,kind,lat,lon,x,y,"
+            "mount_height_m,connected,can_route,rank\n"
+            "access01,mesh_node,cell,-25.4277,-49.2655,,,"
+            "30.0,TRUE,TRUE,0.0\n"
+            "terminal01,mesh_terminal,leaf,-25.4327,-49.3392,,,"
+            "7.0,FALSE,FALSE,inf\n",
+            encoding="utf-8",
+        )
+
+        poles = self.root / "poles.csv"
+
+        poles.write_text(
+            "pole_id,device_profile,lat,lon,mount_height_m\n"
+            "pole01,mesh_node,-25.4253,-49.2921,7.0\n"
+            "pole02,mesh_node,-25.4288,-49.3112,9.0\n",
+            encoding="utf-8",
+        )
+
+        spec = {
+            "scenario": {
+                "working_crs": "EPSG:31982",
+            },
+            "antennas": {
+                "mesh_omni": {
+                    "kind": "omni",
+                    "height_m": 7.0,
+                    "gain_dbi": 3.0,
+                },
+            },
+            "interfaces": {
+                "mesh_radio": {
+                    "tech": "mesh",
+                    "freq_mhz": 900.0,
+                    "tx_power_dbm": 30.0,
+                    "antenna_id": "mesh_omni",
+                    "can_relay": True,
+                },
+                "mesh_leaf": {
+                    "tech": "mesh",
+                    "freq_mhz": 900.0,
+                    "tx_power_dbm": 30.0,
+                    "antenna_id": "mesh_omni",
+                    "can_relay": False,
+                },
+            },
+            "devices": {
+                "mesh_node": {
+                    "interfaces": ["mesh_radio"],
+                    "connected": False,
+                    "can_route": True,
+                },
+                "mesh_terminal": {
+                    "interfaces": ["mesh_leaf"],
+                    "can_route": False,
+                },
+            },
+            "metrics": {
+                "mesh": {"spec": "default"},
+            },
+            "instances": {
+                "source": "nodes.csv",
+                "format": "csv",
+                "profile_column": "device_profile",
+            },
+            "mesh": {
+                "max_repeaters": 5,
+                "max_candidates": 5,
+                "segment_threshold": 2.0,
+                "search_heuristic": "sector_band",
+                "search_midpoint": True,
+                "poles": {
+                    "source": "poles.csv",
+                    "format": "csv",
+                    "profile_column": "device_profile",
+                },
+                "network": {
+                    "parent_candidates": 3,
+                    "corridor_m": 1500.0,
+                    "final_degree": 3,
+                },
+            },
+        }
+
+        builder = ScenarioBuilder()
+        builder.update(spec)
+
+        self.builder = builder
+
+        self.session = ScenarioSession(
+            self.root,
+            builder=builder,
+            nodes_compiler=self.compiler,
+            nodes_source="nodes.csv",
+        )
+
+        self.conversation = ScenarioConversation(
+            self.root,
+            session=self.session,
+        )
+
+        self.scenario_agent = ScenarioAgent(
+            self.root,
+            conversation=self.conversation,
+        )
+
+        self.state.agent.scenario = self.scenario_agent
+        self.state.conversation_session = self.session
+
+        self.assertIsInstance(
+            self.state.conversation_session,
+            ScenarioSession,
+        )
+
+        self.assertFalse(
+            hasattr(self.state.conversation_session, "session")
+        )
+
+        nodes_before = self.compiler.read_csv(self.nodes)
+        poles_before = poles.read_bytes()
+        poles_inode = poles.stat().st_ino
+
+        self.session.confirm()
+        self.assertTrue(self.session.confirmed)
+
+        with patch.object(
+            workflow,
+            "conversation_state",
+            side_effect=self.real_status,
+        ), patch.object(
+            workflow,
+            "register_coordinate_resolution",
+        ):
+            workflow.generate(
+                self.state,
+                overwrite=False,
+                base_url="http://unused.invalid",
+                workspace=self.root,
+            )
+
+        self.assertTrue(self.scenario_path.is_file())
+
+        parsed = tomllib.loads(
+            self.scenario_path.read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(parsed["mesh"], spec["mesh"])
+
+        self.assertEqual(
+            poles.read_bytes(),
+            poles_before,
+        )
+
+        self.assertEqual(
+            poles.stat().st_ino,
+            poles_inode,
+        )
+
+        nodes_after = self.compiler.read_csv(self.nodes)
+
+        self.assertEqual(len(nodes_after), 2)
+
+        for before, after in zip(nodes_before, nodes_after):
+            self.assertNotEqual(after["x"], "")
+            self.assertNotEqual(after["y"], "")
+
+            self.assertEqual(
+                {k: v for k, v in before.items()
+                 if k not in ("x", "y")},
+                {k: v for k, v in after.items()
+                 if k not in ("x", "y")},
+            )
+
+        self.assertTrue(self.session.confirmed)
+
+        for journal in (
+            ".nodes_transaction",
+            ".poles_transaction",
+            ".scenario_transaction",
+        ):
+            self.assertFalse(
+                (self.root / journal).exists(),
+                journal,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

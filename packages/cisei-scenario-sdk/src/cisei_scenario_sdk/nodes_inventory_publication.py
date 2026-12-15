@@ -249,6 +249,12 @@ def publish_approved_inventory(
             fcntl.LOCK_EX | fcntl.LOCK_NB,
         )
 
+        poles_pending = project / ".poles_transaction"
+        if poles_pending.exists() or poles_pending.is_symlink():
+            raise InventoryPublicationError(
+                "Pending pole transaction requires recovery."
+            )
+
         pending_transaction = project / TRANSACTION
 
         if (

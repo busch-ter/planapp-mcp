@@ -332,6 +332,12 @@ def _recover_locked(project: Path) -> bool:
     if not transaction.exists():
         return False
 
+    poles_pending = project / ".poles_transaction"
+    if poles_pending.exists() or poles_pending.is_symlink():
+        raise NodesTransactionError(
+            "Pending pole transaction requires recovery."
+        )
+
     if not transaction.is_dir():
         raise NodesTransactionError(
             "Registro transacional invalido."
@@ -423,6 +429,12 @@ def commit_approved_mapping(
     project = Path(project_path).resolve()
 
     with _locked(project):
+
+        poles_pending = project / ".poles_transaction"
+        if poles_pending.exists() or poles_pending.is_symlink():
+            raise NodesTransactionError(
+                "Pending pole transaction requires recovery."
+            )
 
         transaction = project / TRANSACTION
 

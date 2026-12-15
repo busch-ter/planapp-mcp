@@ -33,6 +33,7 @@ class ScenarioBuilderApp:
         sdk_base_url,
         on_project_files_changed=None,
         translator=None, preferred_technology: str | None = None,
+        preferred_planner: str | None = None,
     ):
         self.translator = (
             translator if translator is not None else Translator()
@@ -44,6 +45,7 @@ class ScenarioBuilderApp:
             Path(workspace),
             Path(code_root),
             preferred_technology=preferred_technology,
+            preferred_planner=preferred_planner,
         )
         self.sdk_base_url = sdk_base_url
         self.upload = widgets.FileUpload(accept="", multiple=True, description=self.translator("app.select_files"),
@@ -224,6 +226,22 @@ class ScenarioBuilderApp:
                 "<b>" + escape(self.translator("app.phase")) + ":</b> " + escape(self.translator("app.phase_not_initialized"))
             )
 
+        elif (
+            agent.phase == agent.PHASE_NODES
+            and callable(getattr(agent, "_awaiting_poles", None))
+            and agent._awaiting_poles()
+        ):
+
+            detail = {
+                "pt": "Nós validados — preparação do inventário de postes.",
+                "en": "Nodes validated — preparing pole inventory.",
+                "es": "Nodos validados — preparación del inventario de postes.",
+            }[self.translator.language]
+
+            self.phase_indicator.value = (
+                "<b>NODES / MESH:</b> " + escape(detail)
+            )
+
         elif agent.phase == agent.PHASE_NODES:
 
             self.phase_indicator.value = (
@@ -359,6 +377,17 @@ class ScenarioBuilderApp:
                 len(self.state.validated_rows),
             )
 
+        elif (
+            callable(getattr(agent, "_awaiting_poles", None))
+            and agent._awaiting_poles()
+        ):
+
+            print({
+                "pt": "nodes.csv validado. Aguardando poles.csv.",
+                "en": "nodes.csv validated. Waiting for poles.csv.",
+                "es": "nodes.csv validado. Esperando poles.csv.",
+            }[self.translator.language])
+
         else:
 
             print(
@@ -406,6 +435,11 @@ class ScenarioBuilderApp:
 
                     self.state.agent.pending_nodes_mapping = None
                     self.state.agent.pending_nodes_inventory = None
+
+                    if hasattr(
+                        self.state.agent, "pending_poles_inventory"
+                    ):
+                        self.state.agent.pending_poles_inventory = None
                     self.state.agent.pending_question = None
 
                     print(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import importlib.util
 import shutil
 import tempfile
@@ -40,6 +41,7 @@ class ScenarioSession:
         self.builder = builder or ScenarioBuilder()
         self.nodes_compiler = nodes_compiler or NodesCompiler(self.project.path)
         self._confirmed = False
+        self._mesh_confirmation: dict[str, str] | None = None
         self._nodes_report: CompilationReport | None = None
 
         if prepare_nodes:
@@ -72,7 +74,38 @@ class ScenarioSession:
 
     @property
     def confirmed(self) -> bool:
-        return self._confirmed
+        if not self._confirmed:
+            return False
+
+        pending = self.project_path / ".poles_transaction"
+
+        if pending.exists() or pending.is_symlink():
+            self._invalidate_confirmation()
+            return False
+
+        planner_missing, planner_errors = (
+            self._planner_requirements()
+        )
+
+        if planner_missing or planner_errors:
+            self._invalidate_confirmation()
+            return False
+
+        if (
+            self._mesh_confirmation is not None
+            or "mesh" in self.builder.spec
+        ):
+            try:
+                current = self._mesh_confirmation_snapshot()
+            except Exception:
+                self._invalidate_confirmation()
+                return False
+
+            if current != self._mesh_confirmation:
+                self._invalidate_confirmation()
+                return False
+
+        return True
 
     @property
     def project_path(self) -> Path:
@@ -149,11 +182,70 @@ class ScenarioSession:
             "nodes_report": self.nodes_report,
         }
 
+    def _planner_requirements(self):
+        """Validate the selected planner against the scenario."""
+
+        from .project_planner import resolve_project_planner
+        from .mesh_config import validate_mesh_config
+
+        missing = []
+        errors = []
+
+        try:
+            planner = resolve_project_planner(
+                self.project_path
+            )
+        except Exception as exc:
+            errors.append(
+                f"Project planner: {type(exc).__name__}: {exc}"
+            )
+            return missing, errors
+
+        spec = self.builder.spec
+        has_mesh = "mesh" in spec
+
+        if planner == "mesh" and not has_mesh:
+
+            # Enumerate required fields without inserting defaults
+            # or modifying the actual scenario specification.
+            mesh_missing, mesh_errors = validate_mesh_config(
+                {"mesh": {}}
+            )
+
+            missing.extend(mesh_missing)
+            errors.extend(mesh_errors)
+
+        elif planner in {"cell", "graph"} and has_mesh:
+
+            errors.append(
+                f"Planner {planner!r} is incompatible "
+                "with the [mesh] section."
+            )
+
+        return missing, errors
+
     def validate(self) -> ValidationResult:
         """Valida a especificação contra o CSV efetivamente configurado."""
         base = self.builder.validate()
         missing = list(base.missing)
         errors = list(base.errors)
+
+        planner_missing, planner_errors = (
+            self._planner_requirements()
+        )
+
+        missing.extend(planner_missing)
+        errors.extend(planner_errors)
+
+        if planner_missing or planner_errors:
+            self._invalidate_confirmation()
+
+        poles_pending = self.nodes_path.parent / ".poles_transaction"
+        if poles_pending.exists() or poles_pending.is_symlink():
+            self._invalidate_confirmation()
+            errors.append(
+                "Pending pole transaction requires recovery."
+            )
 
         try:
             instances = self.builder.spec.get("instances", {})
@@ -177,6 +269,17 @@ class ScenarioSession:
                     rows, self.builder.spec.get("devices", {})
                 )
             )
+            if "mesh" in self.builder.spec:
+                try:
+                    self._validate_mesh_inventory(
+                        self.builder.spec,
+                        rows,
+                    )
+                except Exception as exc:
+                    errors.append(
+                        f"poles.csv: {type(exc).__name__}: {exc}"
+                    )
+
             if not missing and not errors:
                 self._validate_generated_toml(
                     self.builder.generate_toml(require_confirmation=False)
@@ -250,6 +353,85 @@ class ScenarioSession:
             )
         return NodesCompiler.read_csv(self.nodes_path)
 
+    @property
+    def poles_path(self) -> Path:
+        return self.project_path / "poles.csv"
+
+    def _validate_mesh_inventory(
+        self,
+        spec: dict[str, Any],
+        rows: list[dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        """Valida postes sem modificar os arquivos do projeto."""
+        from .poles_compiler import PolesCompiler
+
+        devices = spec.get("devices", {})
+
+        if not isinstance(devices, dict):
+            raise ValueError(
+                "[devices] precisa ser uma tabela."
+            )
+
+        interfaces = spec.get("interfaces", {})
+        metrics = spec.get("metrics", {})
+
+        if not isinstance(interfaces, dict):
+            raise ValueError("[interfaces] precisa ser uma tabela.")
+
+        if not isinstance(metrics, dict):
+            raise ValueError("[metrics] precisa ser uma tabela.")
+
+        required_techs = set()
+
+        for profile_id in sorted({
+            row["device_profile"] for row in rows
+        }):
+            device = devices.get(profile_id)
+
+            if not isinstance(device, dict):
+                raise ValueError(
+                    f"Perfil de no desconhecido: {profile_id}"
+                )
+
+            for interface_id in device.get("interfaces", []):
+                interface = interfaces.get(interface_id)
+
+                if not isinstance(interface, dict):
+                    raise ValueError(
+                        f"Interface desconhecida: {interface_id}"
+                    )
+
+                tech = interface.get("tech")
+
+                if not isinstance(tech, str) or not tech.strip():
+                    raise ValueError(
+                        f"Tecnologia invalida: {interface_id}"
+                    )
+
+                required_techs.add(tech)
+
+        missing_metrics = sorted(
+            required_techs.difference(metrics)
+        )
+
+        if missing_metrics:
+            raise ValueError(
+                "Metricas obrigatorias para os nos originais: "
+                + ", ".join(
+                    f"metrics.{tech}"
+                    for tech in missing_metrics
+                )
+            )
+
+        return PolesCompiler.validate_csv(
+            self.poles_path,
+            node_ids={
+                row["site_id"]
+                for row in rows
+            },
+            device_profiles=set(devices),
+        )
+
     def _validate_generated_toml(self, content: str) -> dict[str, Any]:
         try:
             parsed = tomllib.loads(content)
@@ -281,10 +463,35 @@ class ScenarioSession:
                 + " ".join(profile_errors)
             )
 
+        is_mesh = "mesh" in parsed
+
+        if is_mesh:
+            from .mesh_config import validate_mesh_config
+
+            mesh_missing, mesh_errors = validate_mesh_config(
+                parsed
+            )
+
+            if mesh_missing or mesh_errors:
+                raise ValueError(
+                    "Configuracao mesh invalida: "
+                    + "; ".join(
+                        [*mesh_missing, *mesh_errors]
+                    )
+                )
+
+            self._validate_mesh_inventory(parsed, rows)
+
         # Validação local pelo SDK. O TOML e o CSV são copiados para um diretório
         # temporário, pois o loader resolve instances.source relativamente ao TOML.
         # Nenhum MCP/Planning Service é chamado e nenhum artefato do projeto é criado.
         if importlib.util.find_spec("cisei_planning_sdk") is None:
+            if is_mesh:
+                raise RuntimeError(
+                    "A validacao mesh exige o Planning SDK "
+                    "com suporte a load_poles_bundle."
+                )
+
             import warnings
             warnings.warn(
                 "scenario.toml gerado sem validação adicional do "
@@ -303,12 +510,28 @@ class ScenarioSession:
                 f"{type(exc).__name__}: {exc}"
             ) from exc
 
+        if is_mesh:
+            try:
+                from cisei_planning_sdk.local_io import load_poles_bundle
+            except Exception as exc:
+                raise RuntimeError(
+                    "Planning SDK sem suporte a load_poles_bundle: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+
         with tempfile.TemporaryDirectory(prefix="scenario-local-validation-") as tmp:
             temp_root = Path(tmp)
             temp_toml = temp_root / "scenario.toml"
             temp_nodes = temp_root / self.nodes_source
             temp_nodes.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(self.nodes_path, temp_nodes)
+
+            if is_mesh:
+                shutil.copy2(
+                    self.poles_path,
+                    temp_root / "poles.csv",
+                )
+
             temp_toml.write_text(content, encoding="utf-8")
             try:
                 bundle = load_scenario_bundle(temp_toml)
@@ -322,6 +545,22 @@ class ScenarioSession:
                     "load_scenario_bundle não retornou um dicionário; "
                     f"tipo recebido: {type(bundle).__name__}."
                 )
+
+            if is_mesh:
+                try:
+                    poles = load_poles_bundle(temp_toml)
+                except Exception as exc:
+                    raise ValueError(
+                        "Validacao local mesh do SDK falhou: "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
+
+                if not isinstance(poles, list) or not poles:
+                    raise ValueError(
+                        "load_poles_bundle nao retornou "
+                        "um inventario valido de postes."
+                    )
+
         return parsed
 
     @property
@@ -366,7 +605,163 @@ class ScenarioSession:
     def missing_fields(self) -> list[str]:
         return list(self.validate().missing)
 
+    @staticmethod
+    def _confirmation_file_digest(path: Path) -> str:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(
+                f"Arquivo de confirmacao invalido: {path}"
+            )
+
+        digest = hashlib.sha256()
+
+        with path.open("rb") as handle:
+            for chunk in iter(
+                lambda: handle.read(1024 * 1024), b""
+            ):
+                digest.update(chunk)
+
+        return digest.hexdigest()
+
+    def _mesh_confirmation_snapshot(self) -> dict[str, str]:
+        if "mesh" not in self.builder.spec:
+            raise ValueError(
+                "A especificacao mesh foi removida."
+            )
+
+        content = self.builder.generate_toml(
+            require_confirmation=False
+        )
+
+        return {
+            "nodes.csv": self._confirmation_file_digest(
+                self.project_path / self.nodes_source
+            ),
+            "poles.csv": self._confirmation_file_digest(
+                self.poles_path
+            ),
+            "scenario.toml": hashlib.sha256(
+                content.encode("utf-8")
+            ).hexdigest(),
+        }
+
+    def _assert_mesh_confirmation(
+        self,
+        content: str,
+    ) -> None:
+        if (
+            self._mesh_confirmation is None
+            and "mesh" not in self.builder.spec
+        ):
+            return
+
+        if not self.confirmed:
+            raise RuntimeError(
+                "Inventarios ou especificacao mesh alterados. "
+                "Confirme novamente o cenario."
+            )
+
+        digest = hashlib.sha256(
+            content.encode("utf-8")
+        ).hexdigest()
+
+        if digest != self._mesh_confirmation["scenario.toml"]:
+            self._invalidate_confirmation()
+            raise RuntimeError(
+                "TOML diferente da especificacao confirmada."
+            )
+
+    def _accept_mesh_publication(
+        self,
+        *,
+        approval: dict[str, str],
+        published: dict[str, str],
+    ) -> None:
+        """Preserva a aprovacao apos publicacao transacional."""
+
+        try:
+            if not self._confirmed:
+                raise RuntimeError(
+                    "Confirmacao mesh inexistente."
+                )
+
+            if self._mesh_confirmation != approval:
+                raise RuntimeError(
+                    "Confirmacao mesh divergente."
+                )
+
+            required = {
+                "nodes.csv",
+                "poles.csv",
+                "scenario.toml",
+            }
+
+            if (
+                set(approval) != required
+                or set(published) != required
+            ):
+                raise ValueError(
+                    "Conjunto de artefatos mesh invalido."
+                )
+
+            for name in ("poles.csv", "scenario.toml"):
+                if published[name] != approval[name]:
+                    raise RuntimeError(
+                        f"Alteracao nao autorizada: {name}"
+                    )
+
+            current = self._mesh_confirmation_snapshot()
+
+            if current != published:
+                raise RuntimeError(
+                    "Artefatos mesh publicados divergentes."
+                )
+
+            if (
+                self._confirmation_file_digest(
+                    self.scenario_path
+                )
+                != published["scenario.toml"]
+            ):
+                raise RuntimeError(
+                    "TOML publicado diferente do aprovado."
+                )
+
+        except Exception:
+            self._invalidate_confirmation()
+            raise
+
+        # Somente o hash dos nos pode mudar, como
+        # resultado da projecao validada pelo workflow.
+        self._mesh_confirmation = dict(published)
+
     def confirm(self) -> ValidationResult:
+        poles_pending = self.nodes_path.parent / ".poles_transaction"
+        if poles_pending.exists() or poles_pending.is_symlink():
+            self._invalidate_confirmation()
+            raise RuntimeError(
+                "Pending pole transaction requires recovery."
+            )
+
+        from copy import deepcopy
+
+        mesh_snapshot = None
+        initial_inventory = None
+        initial_spec = None
+
+        if "mesh" in self.builder.spec:
+            self._invalidate_confirmation()
+
+            initial_spec = deepcopy(self.builder.spec)
+
+            initial_inventory = {
+                "nodes.csv": self._confirmation_file_digest(
+                    self.project_path / self.nodes_source
+                ),
+                "poles.csv": self._confirmation_file_digest(
+                    self.poles_path
+                ),
+            }
+
         validation = self.validate()
         if not validation.valid:
             raise ValueError(
@@ -378,9 +773,59 @@ class ScenarioSession:
                 "Cannot confirm an incomplete scenario. Missing: "
                 + str(validation.missing)
             )
+        if initial_inventory is not None:
+            try:
+                if self.builder.spec != initial_spec:
+                    raise RuntimeError(
+                        "Especificacao mesh alterada durante confirmacao."
+                    )
+
+                mesh_snapshot = self._mesh_confirmation_snapshot()
+
+                if any(
+                    mesh_snapshot[name] != digest
+                    for name, digest in initial_inventory.items()
+                ):
+                    raise RuntimeError(
+                        "Inventarios mesh alterados durante confirmacao."
+                    )
+
+            except Exception:
+                self._invalidate_confirmation()
+                raise
+
+        elif "mesh" in self.builder.spec:
+            self._invalidate_confirmation()
+            raise RuntimeError(
+                "Configuracao mesh alterada durante confirmacao."
+            )
+
         self._assert_nodes_ready()
         self._assert_scenario_references_nodes_output()
         self.builder.confirm()
+
+        if mesh_snapshot is not None:
+            try:
+                result = self.validate()
+
+                if not result.valid or not result.complete:
+                    raise ValueError(
+                        "Cenario mesh invalido durante confirmacao."
+                    )
+
+                if self._mesh_confirmation_snapshot() != mesh_snapshot:
+                    raise RuntimeError(
+                        "Inventarios ou especificacao mesh "
+                        "alterados durante confirmacao."
+                    )
+            except Exception:
+                self._invalidate_confirmation()
+                raise
+
+            self._mesh_confirmation = mesh_snapshot
+            self._confirmed = True
+            return result
+
         self._confirmed = True
         return self.validate()
 
@@ -393,6 +838,7 @@ class ScenarioSession:
         self._assert_scenario_references_nodes_output()
         text = self.builder.generate_toml()
         self._validate_generated_toml(text)
+        self._assert_mesh_confirmation(text)
         return text
 
     def save(self, *, overwrite: bool = False) -> Path:
@@ -402,6 +848,7 @@ class ScenarioSession:
                 "Scenario must be explicitly confirmed before saving the project."
             )
         text = self.generate_toml()
+        self._assert_mesh_confirmation(text)
         self._write_text(self.scenario_path, text, overwrite=overwrite)
         return self.scenario_path
 
@@ -429,6 +876,7 @@ class ScenarioSession:
         self._assert_scenario_references_nodes_output()
         toml_text = self.builder.generate_toml()
         self._validate_generated_toml(toml_text)
+        self._assert_mesh_confirmation(toml_text)
         self._write_text(
             self.scenario_path, toml_text, overwrite=overwrite_scenario
         )
@@ -500,7 +948,11 @@ class ScenarioSession:
             )
 
     def _invalidate_confirmation(self) -> None:
+        if self._mesh_confirmation is not None or "mesh" in self.builder.spec:
+            self.builder.confirmed = False
+
         self._confirmed = False
+        self._mesh_confirmation = None
         self._nodes_report = None
 
     @staticmethod

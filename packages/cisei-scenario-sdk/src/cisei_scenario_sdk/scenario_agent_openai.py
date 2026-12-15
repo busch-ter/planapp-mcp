@@ -14,6 +14,10 @@ from openai import OpenAI
 
 from cisei_scenario_sdk.scenario_project import ScenarioProject, normalize_project
 from cisei_scenario_sdk.scenario_agent import ScenarioAgent
+from cisei_scenario_sdk.project_planner import (
+    resolve_project_planner,
+    save_project_planner,
+)
 from cisei_scenario_sdk.nodes_compiler import (
     NodesCompiler,
     NodesValidationError,
@@ -99,6 +103,7 @@ class ScenarioAgentOpenAI:
         domain_context_sections: tuple[str, ...] | None = None,
         language: str = "pt",
         preferred_technology: str | None = None,
+        preferred_planner: str | None = None,
     ):
         from .project_examples import selected_technologies
 
@@ -108,6 +113,11 @@ class ScenarioAgentOpenAI:
         self.set_language(language)
 
         project = normalize_project(project)
+
+        self.preferred_planner = resolve_project_planner(
+            Path(project.path),
+            requested=preferred_planner,
+        )
 
         if domain_context_sections is not None:
             if not isinstance(domain_context_sections, tuple):
@@ -163,6 +173,14 @@ class ScenarioAgentOpenAI:
         # Não são requisitos do usuário nem valores canônicos do cenário.
         self._project_evidence: dict[str, Any] = {}
 
+        if preferred_planner is not None:
+            save_project_planner(
+                Path(project.path),
+                self.preferred_planner,
+            )
+
+        self.pending_poles_inventory = None
+
         self._prepare_nodes_and_activate_scenario()
 
     @property
@@ -176,7 +194,20 @@ class ScenarioAgentOpenAI:
                 "valid": False,
                 "complete": False,
                 "confirmed": False,
-                "next_action": "prepare_nodes",
+                "next_action": (
+                    "prepare_poles"
+                    if self._awaiting_poles()
+                    else "prepare_nodes"
+                ),
+                "nodes_inventory_ready": self._awaiting_poles(),
+                "poles_ready": False,
+                "poles_inventory_pending": (
+                    getattr(
+                        self,
+                        "pending_poles_inventory",
+                        None,
+                    ) is not None
+                ),
                 "nodes_preparation_error": (
                     self.nodes_preparation_error
                 ),
@@ -721,6 +752,106 @@ class ScenarioAgentOpenAI:
 
         return summary
 
+    def _poles_csv_summary(self) -> dict[str, Any]:
+        """Resume o inventario validado sem modificar arquivos."""
+
+        from .poles_compiler import PolesCompiler
+
+        path = self.project_path / "poles.csv"
+
+        try:
+            pending = self.project_path / ".poles_transaction"
+
+            if pending.exists() or pending.is_symlink():
+                raise RuntimeError(
+                    "Pending pole transaction requires recovery."
+                )
+
+            nodes = self.nodes_compiler.read_csv(
+                self.project_path / "nodes.csv"
+            )
+
+            poles = PolesCompiler.validate_csv(
+                path,
+                node_ids={
+                    row["site_id"]
+                    for row in nodes
+                },
+            )
+
+            node_profiles = {
+                row["device_profile"]
+                for row in nodes
+            }
+
+            counts = Counter(
+                row["device_profile"]
+                for row in poles
+            )
+
+            pole_profiles = set(counts)
+
+            heights = {}
+
+            for profile in sorted(pole_profiles):
+
+                values = [
+                    float(row["mount_height_m"])
+                    for row in poles
+                    if row["device_profile"] == profile
+                ]
+
+                heights[profile] = {
+                    "min": min(values),
+                    "max": max(values),
+                }
+
+            return {
+                "available": True,
+                "file": path.name,
+                "read_only": True,
+                "validated": True,
+                "row_count": len(poles),
+                "columns": [
+                    "pole_id",
+                    "device_profile",
+                    "lat",
+                    "lon",
+                    "mount_height_m",
+                ],
+                "device_profile_counts": dict(
+                    sorted(counts.items())
+                ),
+                "mount_height_m_by_profile": heights,
+                "profiles_shared_with_nodes": sorted(
+                    pole_profiles.intersection(node_profiles)
+                ),
+                "profiles_exclusive_to_poles": sorted(
+                    pole_profiles.difference(node_profiles)
+                ),
+                "all_required_device_profiles": sorted(
+                    pole_profiles.union(node_profiles)
+                ),
+                "interpretation": (
+                    "Candidate pole inventory. "
+                    "Not installed repeaters. "
+                    "Profile names and instance heights do not "
+                    "define radio parameters or antenna defaults."
+                ),
+            }
+
+        except Exception as exc:
+
+            return {
+                "available": False,
+                "file": path.name,
+                "validated": False,
+                "read_only": True,
+                "reason": (
+                    f"{type(exc).__name__}: {exc}"
+                ),
+            }
+
     def _collect_project_evidence(self) -> dict[str, Any]:
         """
         Reúne evidências dos arquivos do projeto sem escrita.
@@ -831,6 +962,11 @@ class ScenarioAgentOpenAI:
                 "files": files,
                 "limitations": limitations,
                 "nodes_csv": self._nodes_csv_summary(),
+                **(
+                    {"poles_csv": self._poles_csv_summary()}
+                    if getattr(self, "preferred_planner", None) == "mesh"
+                    else {}
+                ),
                 "interpretation_rules": [
                     "Evidências descrevem arquivos; não são requisitos do usuário.",
                     "Valores encontrados não são defaults.",
@@ -883,6 +1019,11 @@ class ScenarioAgentOpenAI:
                     "Nenhum valor técnico deve ser inferido por causa dessa falha.",
                 ],
                 "nodes_csv": self._nodes_csv_summary(),
+                **(
+                    {"poles_csv": self._poles_csv_summary()}
+                    if getattr(self, "preferred_planner", None) == "mesh"
+                    else {}
+                ),
             }
 
 
@@ -1014,10 +1155,30 @@ class ScenarioAgentOpenAI:
             "de confirmacao explicita do usuario.\n"
         )
 
+    def _mesh_preference_prompt(self) -> str:
+
+        if getattr(self, "preferred_planner", None) != "mesh":
+            return ""
+
+        from .mesh_agent_context import (
+            MESH_NODES_CONTEXT,
+            MESH_POLES_CONTEXT,
+            MESH_SCENARIO_CONTEXT,
+        )
+
+        if self.phase == self.PHASE_NODES:
+
+            if self._awaiting_poles():
+                return "\\n\\n" + MESH_POLES_CONTEXT
+
+            return "\\n\\n" + MESH_NODES_CONTEXT
+
+        return "\\n\\n" + MESH_SCENARIO_CONTEXT
+
     def _system_prompt(self) -> str:
 
         if self.phase == self.PHASE_NODES:
-            return (self._nodes_system_prompt()) + self._technology_preference_prompt()
+            return (self._nodes_system_prompt()) + self._technology_preference_prompt() + self._mesh_preference_prompt()
 
         return ("""
 Você é o adaptador conversacional OpenAI do CISEI Scenario Agent.
@@ -1201,7 +1362,7 @@ Somente quando o estado indicar cenário válido, completo, confirmado e
 pronto para finalização.
 
 Retorne JSON válido apenas, sem Markdown.
-""".strip()) + self._technology_preference_prompt()
+""".strip()) + self._technology_preference_prompt() + self._mesh_preference_prompt()
 
     def _domain_context(self) -> dict[str, Any]:
         if self.domain_context_provider is None:
@@ -1260,6 +1421,7 @@ Retorne JSON válido apenas, sem Markdown.
 
             return {
                 "phase": self.PHASE_NODES,
+                "preferred_planner": getattr(self, "preferred_planner", None),
                 "communication_language": self.language,
                 "scenario_state": self.scenario_state,
                 "explicit_requirements": (
@@ -1282,11 +1444,20 @@ Retorne JSON válido apenas, sem Markdown.
             }
 
         return {
+            "preferred_planner": getattr(self, "preferred_planner", None),
             "communication_language": self.language,
             "scenario_state": self.scenario_agent.conversation_state(),
             "scenario_snapshot": self.scenario_agent.snapshot(),
             "explicit_requirements": self.explicit_requirements,
-            "project_evidence": self._project_evidence,
+            "project_evidence": (
+                {
+                    **self._project_evidence,
+                    "nodes_csv": self._nodes_csv_summary(),
+                    "poles_csv": self._poles_csv_summary(),
+                }
+                if getattr(self, "preferred_planner", None) == "mesh"
+                else self._project_evidence
+            ),
             "pending_question": self.pending_question,
         }
 
@@ -1371,6 +1542,32 @@ Retorne JSON válido apenas, sem Markdown.
 
             if name not in investigation_actions:
 
+                if name == "propose_poles_inventory":
+
+                    if not self._awaiting_poles():
+                        raise ScenarioAgentOpenAIError(
+                            "Pole inventory preparation is not active."
+                        )
+
+                    if set(action) != {
+                        "action", "mapping", "explanation"
+                    }:
+                        raise ScenarioAgentOpenAIError(
+                            "Invalid pole inventory action fields."
+                        )
+
+                    if not isinstance(action["mapping"], dict):
+                        raise ScenarioAgentOpenAIError(
+                            "Invalid pole inventory mapping."
+                        )
+
+                    if not isinstance(action["explanation"], str):
+                        raise ScenarioAgentOpenAIError(
+                            "Invalid pole inventory explanation."
+                        )
+
+                    return action
+
                 if name not in self.NODES_ALLOWED_ACTIONS:
 
                     raise ScenarioAgentOpenAIError(
@@ -1454,7 +1651,16 @@ Retorne JSON válido apenas, sem Markdown.
                 "ask_user",
                 "propose_nodes_mapping",
                 "propose_nodes_inventory",
+                "propose_poles_inventory",
             }:
+
+                if (
+                    name == "propose_poles_inventory"
+                    and not self._awaiting_poles()
+                ):
+                    raise ScenarioAgentOpenAIError(
+                        "Pole inventory preparation is not active."
+                    )
 
                 if deferred_terminal is not None:
 
@@ -1973,6 +2179,37 @@ Retorne JSON válido apenas, sem Markdown.
         # A criacao do ScenarioAgent preserva a validacao
         # obrigatoria realizada pelo ScenarioSession.
 
+        # Mesh exige os dois inventarios antes de SCENARIO.
+        from .project_planner import resolve_project_planner
+
+        if resolve_project_planner(self.project_path) == "mesh":
+
+            from .poles_compiler import PolesCompiler
+
+            poles_path = self.project_path / "poles.csv"
+            pending = self.project_path / ".poles_transaction"
+
+            if pending.exists() or pending.is_symlink():
+                self.nodes_preparation_error = (
+                    "Pending pole transaction requires recovery."
+                )
+                self.phase = self.PHASE_NODES
+                return False
+
+            if not poles_path.exists() and not poles_path.is_symlink():
+                self.nodes_preparation_error = (
+                    "nodes.csv disponivel; inventario de postes pendente."
+                )
+                self.phase = self.PHASE_NODES
+                return False
+
+            rows = self.nodes_compiler.read_csv(nodes_path)
+
+            PolesCompiler.validate_csv(
+                poles_path,
+                node_ids={row["site_id"] for row in rows},
+            )
+
         self.scenario_agent = ScenarioAgent(
             self.project
         )
@@ -1993,6 +2230,171 @@ Retorne JSON válido apenas, sem Markdown.
         )
 
         return True
+
+    def _awaiting_poles(self) -> bool:
+        return (
+            self.preferred_planner == "mesh"
+            and self.phase == self.PHASE_NODES
+            and self.nodes_preparation_error
+            == "nodes.csv disponivel; inventario de postes pendente."
+        )
+
+    def _propose_poles_inventory(self, config) -> dict[str, Any]:
+        """Prepare a pole inventory without publishing files."""
+
+        from .poles_inventory_approval import (
+            POLES_APPROVAL_COMMANDS,
+            prepare_poles_proposal,
+        )
+
+        if (
+            self.preferred_planner != "mesh"
+            or self.phase != self.PHASE_NODES
+        ):
+            raise ScenarioAgentOpenAIError(
+                "Pole proposals require mesh inventory preparation."
+            )
+
+        self.pending_poles_inventory = None
+
+        proposal = prepare_poles_proposal(
+            self.project_path,
+            config,
+        )
+
+        preview = proposal.preview
+
+        self.pending_poles_inventory = proposal
+
+        result = {
+            "action": "propose_poles_inventory",
+            "phase": self.PHASE_NODES,
+            "nodes_ready": False,
+            "nodes_inventory_ready": True,
+            "poles_ready": False,
+            "mapping": json.loads(preview.mapping_json),
+            "preview": {
+                "row_count": preview.row_count,
+                "device_profile_counts": dict(
+                    preview.profile_counts
+                ),
+                "inventory_sha256": preview.inventory_sha256,
+                "source_sha256": dict(preview.source_sha256),
+            },
+            "confirmation_required": True,
+            "confirmation_command": (
+                POLES_APPROVAL_COMMANDS[self.language]
+            ),
+            "question": {
+                "pt": (
+                    "Revise a proposta de inventario de postes. "
+                    "Nenhum arquivo definitivo foi publicado."
+                ),
+                "en": (
+                    "Review the pole inventory proposal. "
+                    "No definitive files have been published."
+                ),
+                "es": (
+                    "Revise la propuesta de inventario de postes. "
+                    "No se han publicado archivos definitivos."
+                ),
+            }[self.language],
+        }
+
+        return result
+
+    def _confirm_poles_inventory(
+        self,
+        message: str,
+    ) -> dict[str, Any]:
+        """Publish only an explicitly approved pole inventory."""
+
+        from .poles_inventory_approval import (
+            approve_poles_inventory,
+        )
+
+        from .poles_inventory_publication import (
+            publish_approved_poles,
+        )
+
+        if (
+            self.preferred_planner != "mesh"
+            or self.phase != self.PHASE_NODES
+        ):
+            raise ScenarioAgentOpenAIError(
+                "Pole approval requires mesh inventory preparation."
+            )
+
+        proposal = getattr(
+            self,
+            "pending_poles_inventory",
+            None,
+        )
+
+        if proposal is None:
+            raise ScenarioAgentOpenAIError(
+                "No pending pole inventory."
+            )
+
+        self.pending_poles_inventory = None
+
+        approved = approve_poles_inventory(
+            self.project_path,
+            proposal,
+            message,
+        )
+
+        published = publish_approved_poles(
+            self.project_path,
+            approved,
+        )
+
+        self.messages.append({
+            "role": "user",
+            "content": message,
+        })
+
+        if not self._prepare_nodes_and_activate_scenario():
+            raise ScenarioAgentOpenAIError(
+                "Pole inventory published, but SCENARIO "
+                "activation failed."
+            )
+
+        result = {
+            "action": "poles_ready",
+            "phase": self.phase,
+            "nodes_ready": True,
+            "nodes_inventory_ready": True,
+            "poles_ready": True,
+            "poles_path": str(
+                self.project_path / "poles.csv"
+            ),
+            "publication": published,
+            "question": {
+                "pt": (
+                    "Inventarios de nos e postes validados. "
+                    "Podemos configurar o cenario mesh."
+                ),
+                "en": (
+                    "Node and pole inventories validated. "
+                    "We can configure the mesh scenario."
+                ),
+                "es": (
+                    "Inventarios de nodos y postes validados. "
+                    "Podemos configurar el escenario mesh."
+                ),
+            }[self.language],
+        }
+
+        self.messages.append({
+            "role": "assistant",
+            "content": json.dumps(
+                result,
+                ensure_ascii=False,
+            ),
+        })
+
+        return result
 
     def _nodes_system_prompt(self) -> str:
 
@@ -2550,9 +2952,29 @@ Nao retorne Markdown.
             is_explicit_inventory_confirmation,
         )
 
+        from .poles_inventory_approval import (
+            is_explicit_poles_confirmation,
+        )
+
+        if is_explicit_poles_confirmation(message):
+            return self._confirm_poles_inventory(message)
+
+        # Uma nova mensagem invalida a proposta anterior.
+        self.pending_poles_inventory = None
+
         if self._prepare_nodes_and_activate_scenario():
 
             return self.chat(message)
+
+        if self._awaiting_poles():
+            if (
+                is_explicit_inventory_confirmation(message)
+                or self._is_explicit_nodes_confirmation(message)
+            ):
+                raise ScenarioAgentOpenAIError(
+                    "Node inventory is already available. "
+                    "Pole inventory approval is required."
+                )
 
         if is_explicit_inventory_confirmation(message):
             return self._confirm_nodes_inventory(message)
@@ -2626,6 +3048,45 @@ Nao retorne Markdown.
                 self.messages.append(exchange[-1])
 
             name = action.get("action")
+
+            if self._awaiting_poles():
+
+                if name in {
+                    "propose_nodes_mapping",
+                    "propose_nodes_inventory",
+                }:
+                    raise ScenarioAgentOpenAIError(
+                        "Node inventory is already available."
+                    )
+
+                if name == "propose_poles_inventory":
+
+                    from .poles_inventory_approval import (
+                        _restore_config,
+                    )
+
+                    mapping_json = json.dumps(
+                        action["mapping"],
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        allow_nan=False,
+                    )
+
+                    config = _restore_config(mapping_json)
+
+                    result = self._propose_poles_inventory(
+                        config
+                    )
+
+                    self.messages.append({
+                        "role": "assistant",
+                        "content": json.dumps(
+                            result,
+                            ensure_ascii=False,
+                        ),
+                    })
+
+                    return result
 
             if (
                 not isinstance(name, str)
@@ -2816,6 +3277,13 @@ Nao retorne Markdown.
                 + "Caso contrario, retorne somente ask_user "
                 + "ou propose_nodes_mapping "
                 + "ou propose_nodes_inventory. "
+                + (
+                    "Na preparacao de postes, retorne somente "
+                    "ask_user, inspect_nodes_sources ou "
+                    "propose_poles_inventory. "
+                    if self._awaiting_poles()
+                    else ""
+                )
                 + "Nao repita chamadas ja respondidas. "
                 + "Nao invente informacoes ausentes. "
                 + "Nenhuma proposta constitui aprovacao."
@@ -3723,7 +4191,17 @@ Nao retorne Markdown.
             "content": message,
         })
 
-        if not self._prepare_nodes_and_activate_scenario():
+        activated = self._prepare_nodes_and_activate_scenario()
+
+        awaiting_poles = (
+            not activated
+            and self.preferred_planner == "mesh"
+            and self.phase == self.PHASE_NODES
+            and self.nodes_preparation_error
+            == "nodes.csv disponivel; inventario de postes pendente."
+        )
+
+        if not activated and not awaiting_poles:
             raise ScenarioAgentOpenAIError(
                 "Inventory published, but SCENARIO "
                 "activation failed."
@@ -3731,8 +4209,8 @@ Nao retorne Markdown.
 
         result = {
             "action": "nodes_ready",
-            "phase": self.PHASE_SCENARIO,
-            "nodes_ready": True,
+            "phase": self.phase,
+            "nodes_ready": activated,
             "nodes_path": str(published.nodes_path),
             "provenance_path": str(
                 published.provenance_path
@@ -3754,6 +4232,30 @@ Nao retorne Markdown.
                 ),
             }[self.language],
         }
+
+        if awaiting_poles:
+            result.update({
+                "action": "poles_pending",
+                "nodes_inventory_ready": True,
+                "poles_ready": False,
+                "question": {
+                    "pt": (
+                        "nodes.csv construido e validado. "
+                        "Agora precisamos construir ou validar "
+                        "o inventario de postes (poles.csv)."
+                    ),
+                    "en": (
+                        "nodes.csv built and validated. "
+                        "We now need to build or validate "
+                        "the pole inventory (poles.csv)."
+                    ),
+                    "es": (
+                        "nodes.csv construido y validado. "
+                        "Ahora necesitamos construir o validar "
+                        "el inventario de postes (poles.csv)."
+                    ),
+                }[self.language],
+            })
 
         self.messages.append({
             "role": "assistant",
@@ -3844,7 +4346,17 @@ Nao retorne Markdown.
             "content": message,
         })
 
-        if not self._prepare_nodes_and_activate_scenario():
+        activated = self._prepare_nodes_and_activate_scenario()
+
+        awaiting_poles = (
+            not activated
+            and self.preferred_planner == "mesh"
+            and self.phase == self.PHASE_NODES
+            and self.nodes_preparation_error
+            == "nodes.csv disponivel; inventario de postes pendente."
+        )
+
+        if not activated and not awaiting_poles:
 
             raise ScenarioAgentOpenAIError(
                 "Compilacao concluida, mas o ScenarioAgent "
@@ -3874,8 +4386,8 @@ Nao retorne Markdown.
 
         result = {
             "action": "nodes_ready",
-            "phase": self.PHASE_SCENARIO,
-            "nodes_ready": True,
+            "phase": self.phase,
+            "nodes_ready": activated,
             "nodes_path": str(nodes_path),
             "config_path": str(config_path),
             "preview": proposal["preview"],
@@ -3883,6 +4395,30 @@ Nao retorne Markdown.
                 {'pt': 'nodes.csv construido e validado. Podemos continuar a configuracao tecnica do cenario.', 'en': 'nodes.csv built and validated. We can continue with the technical configuration of the scenario.', 'es': 'nodes.csv construido y validado. Podemos continuar con la configuración técnica del escenario.'}[self.language]
             ),
         }
+
+        if awaiting_poles:
+            result.update({
+                "action": "poles_pending",
+                "nodes_inventory_ready": True,
+                "poles_ready": False,
+                "question": {
+                    "pt": (
+                        "nodes.csv construido e validado. "
+                        "Agora precisamos construir ou validar "
+                        "o inventario de postes (poles.csv)."
+                    ),
+                    "en": (
+                        "nodes.csv built and validated. "
+                        "We now need to build or validate "
+                        "the pole inventory (poles.csv)."
+                    ),
+                    "es": (
+                        "nodes.csv construido y validado. "
+                        "Ahora necesitamos construir o validar "
+                        "el inventario de postes (poles.csv)."
+                    ),
+                }[self.language],
+            })
 
         self.messages.append({
             "role": "assistant",
@@ -3903,6 +4439,7 @@ def create_scenario_agent_openai(
     domain_context_sections: tuple[str, ...] | None = None,
     language: str = "pt",
     preferred_technology: str | None = None,
+    preferred_planner: str | None = None,
 ) -> ScenarioAgentOpenAI:
     project = ScenarioProject(project_path)
 
@@ -3913,6 +4450,7 @@ def create_scenario_agent_openai(
         domain_context_sections=domain_context_sections,
         language=language,
         preferred_technology=preferred_technology,
+        preferred_planner=preferred_planner,
     )
 
 

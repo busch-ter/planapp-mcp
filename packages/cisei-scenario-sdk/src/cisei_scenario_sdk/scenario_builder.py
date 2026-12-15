@@ -7,6 +7,8 @@ from typing import Any
 import math
 import re
 
+from .mesh_config import validate_mesh_config
+
 
 @dataclass
 class ValidationResult:
@@ -132,6 +134,7 @@ class ScenarioBuilder:
             "devices",
             "metrics",
             "net",
+            "mesh",
         }
 
         seen = set()
@@ -601,15 +604,30 @@ class ScenarioBuilder:
                         not isinstance(metrics, dict)
                         or tech not in metrics
                     ):
-                        errors.append(
+                        message = (
                             f"interfaces.{name}.tech '{tech}' has no "
                             f"matching metrics.{tech} entry."
                         )
+
+                        if isinstance(self.spec.get("mesh"), dict):
+                            warnings.append(
+                                message
+                                + " Required if used by mesh network nodes."
+                            )
+                        else:
+                            errors.append(message)
 
         # ---------------------------------------------------------
         # 8. Campos numéricos
         # ---------------------------------------------------------
         self._validate_numeric_fields(errors)
+
+        # ---------------------------------------------------------
+        # 9. Configuracao mesh, quando utilizada
+        # ---------------------------------------------------------
+        mesh_missing, mesh_errors = validate_mesh_config(self.spec)
+        missing.extend(mesh_missing)
+        errors.extend(mesh_errors)
 
         # Remove duplicações mantendo a ordem de ocorrência.
         missing = list(dict.fromkeys(missing))
@@ -886,6 +904,48 @@ class ScenarioBuilder:
                     f"{cls._quote_inline_key(str(key))} = {cls._toml_value(value)}"
                 )
             lines.append("")
+
+        if "mesh" in spec:
+            mesh = spec["mesh"]
+
+            if not isinstance(mesh, dict):
+                raise ValueError(
+                    "mesh must be a dictionary for TOML generation."
+                )
+
+            lines.append("[mesh]")
+
+            for key, value in mesh.items():
+                if key in ("poles", "network"):
+                    continue
+
+                lines.append(
+                    f"{cls._quote_inline_key(str(key))} = "
+                    f"{cls._toml_value(value)}"
+                )
+
+            lines.append("")
+
+            for subsection in ("poles", "network"):
+                if subsection not in mesh:
+                    continue
+
+                values = mesh[subsection]
+
+                if not isinstance(values, dict):
+                    raise ValueError(
+                        f"mesh.{subsection} must be a dictionary."
+                    )
+
+                lines.append(f"[mesh.{subsection}]")
+
+                for key, value in values.items():
+                    lines.append(
+                        f"{cls._quote_inline_key(str(key))} = "
+                        f"{cls._toml_value(value)}"
+                    )
+
+                lines.append("")
 
         net = spec.get("net", {})
         if net:

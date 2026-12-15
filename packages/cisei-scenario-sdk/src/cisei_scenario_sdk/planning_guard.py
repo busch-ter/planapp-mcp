@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+import tomllib
 
 from .nodes_transaction import (
     TRANSACTION as NODES_TRANSACTION,
@@ -15,6 +16,8 @@ from .scenario_transaction import (
     TRANSACTION as SCENARIO_TRANSACTION,
     _validate_pair,
 )
+
+from .notebook_app.offline_validation import validate_project
 
 
 class PlanningGuardError(RuntimeError):
@@ -34,12 +37,13 @@ def require_planning_ready(project_path):
     for name in (
         NODES_TRANSACTION,
         SCENARIO_TRANSACTION,
+        ".poles_transaction",
     ):
         pending = project / name
 
         if pending.exists() or pending.is_symlink():
             raise PlanningGuardError(
-                "Existe uma transacao pendente. "
+                f"Existe uma transacao pendente ({name}). "
                 "Abra o projeto no ScenarioBuilder "
                 "para recuperar a transacao."
             )
@@ -57,7 +61,31 @@ def require_planning_ready(project_path):
         identities[name] = _digest(path)
 
     try:
+        with (project / "scenario.toml").open("rb") as handle:
+            scenario = tomllib.load(handle)
+
+        is_mesh = "mesh" in scenario
+
+        if is_mesh:
+            poles = project / "poles.csv"
+
+            if poles.is_symlink() or not poles.is_file():
+                raise PlanningGuardError(
+                    "Arquivo canonico ausente ou invalido: poles.csv"
+                )
+
+            identities["poles.csv"] = _digest(poles)
+
         count = _validate_pair(project)
+
+        if is_mesh:
+            diagnostic = validate_project(project)
+
+            if not diagnostic.get("level1_ok"):
+                raise PlanningGuardError(
+                    "Validacao offline mesh reprovada: "
+                    + "; ".join(diagnostic.get("errors", []))
+                )
 
     except Exception as exc:
         raise PlanningGuardError(
@@ -67,7 +95,13 @@ def require_planning_ready(project_path):
         ) from exc
 
     for name, expected in identities.items():
-        if _digest(project / name) != expected:
+        path = project / name
+
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or _digest(path) != expected
+        ):
             raise PlanningGuardError(
                 f"Arquivo alterado durante a validacao: {name}"
             )

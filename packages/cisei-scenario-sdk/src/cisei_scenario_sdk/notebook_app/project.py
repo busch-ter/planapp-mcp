@@ -11,6 +11,7 @@ def create_state(
     code_root: Path,
     *,
     preferred_technology: str | None = None,
+    preferred_planner: str | None = None,
 ) -> BuilderState:
     name = str(name).strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or ".." in name:
@@ -19,14 +20,32 @@ def create_state(
 
     selected_technologies(preferred_technology)
 
+    from ..project_planner import (
+        validate_planner,
+        resolve_project_planner,
+        save_project_planner,
+    )
+
+    validate_planner(preferred_planner)
+
     workspace = Path(workspace)
     project_root = workspace / "projects" / name
     data_root = project_root / "data"
     data_root.mkdir(parents=True, exist_ok=True)
+
+    planner = resolve_project_planner(
+        project_root,
+        requested=preferred_planner,
+    )
+
+    if preferred_planner is not None:
+        save_project_planner(project_root, preferred_planner)
+
     return BuilderState(workspace, Path(code_root), name, project_root, data_root,
                         project_root / "nodes.csv", project_root / "scenario.toml",
                         NodesCompiler(project_root),
-                        preferred_technology=preferred_technology)
+                        preferred_technology=preferred_technology,
+                        preferred_planner=planner)
 
 
 def prepare_nodes(state: BuilderState, *, translator=None) -> bool:

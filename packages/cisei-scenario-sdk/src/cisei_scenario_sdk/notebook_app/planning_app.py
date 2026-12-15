@@ -5,6 +5,15 @@ Uma sessão por kernel; execute as etapas explicitamente e em ordem.
 
 _active_interface = None
 _active_interface_intro = None
+_mesh_stage = None
+
+
+def _require_mesh_stage(*allowed):
+    if _mesh_stage not in allowed:
+        raise RuntimeError(
+            f"Etapa Mesh invalida: {_mesh_stage!r}. "
+            f"Etapas permitidas: {allowed!r}."
+        )
 
 
 def launch(intro=None):
@@ -42,7 +51,7 @@ def launch(intro=None):
     upload_toml = w.FileUpload(accept='.toml', multiple=False, description='scenario.toml')
     save_inputs = w.Button(description='Salvar arquivos')
     tech = w.Combobox(description='Tecnologia:', options=['lorawan','lte','wisun'], ensure_option=False)
-    planner = w.Dropdown(description='Planner:', options=[('Selecione',None),('Cell','cell'),('Graph','graph')])
+    planner = w.Dropdown(description='Planner:', options=[('Selecione',None),('Cell','cell'),('Graph','graph'),('Mesh','mesh')])
     limit = w.FloatText(description='Limite (m):', value=2000)
     batch = w.IntText(description='Batch:', value=20)
     degree = w.IntText(description='Degree:', value=0)
@@ -84,15 +93,57 @@ def launch(intro=None):
         config = None
         with status:
             clear_output()
+            tech.disabled = False
+            planner.disabled = False
             tech.value = ''; planner.value = None
+            limit.disabled = False
+            degree.disabled = False
+            sector.disabled = False
+            rank.disabled = False
+            apply.disabled = True
             try:
                 p = selected_path()
                 ts, source = detect(p)
                 print('Projeto:',p)
                 print('Tecnologias:', ', '.join(ts) or 'não identificadas', '| Fonte:',source)
-                if len(ts)==1:
-                    tech.value=ts[0]
-                    planner.value={'lorawan':'cell','lte':'cell','wisun':'graph'}.get(ts[0])
+                from cisei_scenario_sdk.project_planner import (
+                    resolve_project_planner,
+                )
+
+                selected_planner = resolve_project_planner(p)
+
+                if len(ts) == 1:
+                    tech.value = ts[0]
+
+                if selected_planner is not None:
+                    planner.value = selected_planner
+                    planner.disabled = True
+                    print('Planner do projeto:', selected_planner)
+
+                elif len(ts) == 1:
+                    planner.value = {
+                        'lorawan': 'cell',
+                        'lte': 'cell',
+                        'wisun': 'graph',
+                    }.get(ts[0])
+
+                if selected_planner == 'mesh':
+                    tech.disabled = True
+                    limit.disabled = True
+                    degree.disabled = True
+                    sector.disabled = True
+                    rank.disabled = True
+
+                    print('poles.csv:', 'OK' if
+                          (p / 'poles.csv').is_file()
+                          else 'ausente')
+
+                    print(
+                        'Mesh: parametros definidos no scenario.toml.'
+                    )
+                    apply.disabled = False
+                else:
+                    apply.disabled = False
                 if not (p/'scenario.toml').is_file():
                     print('Falta scenario.toml. Use o ScenarioBuilder existente para este projeto ou carregue o TOML pronto. Depois atualize a lista.')
                 print('nodes.csv:', 'OK' if (p/'nodes.csv').is_file() else 'ausente')
@@ -154,6 +205,49 @@ def launch(intro=None):
                 if not isinstance(source,str) or not source: raise ValueError('instances.source ausente.')
                 src=(p/source).resolve()
                 if not src.is_relative_to(p.resolve()) or not src.is_file(): raise ValueError('Arquivo instances.source inválido ou ausente.')
+                from cisei_scenario_sdk.project_planner import (
+                    resolve_project_planner,
+                )
+
+                selected_planner = resolve_project_planner(
+                    p, requested=planner.value
+                )
+
+                if selected_planner == 'mesh':
+                    from cisei_scenario_sdk.planning_guard import (
+                        planning_access,
+                    )
+
+                    if not all(
+                        math.isfinite(x) and x > 0
+                        for x in [
+                            timeout.value,
+                            batch.value,
+                            pool.value,
+                        ]
+                    ):
+                        raise ValueError(
+                            'Parametros operacionais invalidos.'
+                        )
+
+                    with planning_access(p):
+                        mesh_config = dict(
+                            path=p,
+                            planner='mesh',
+                            batch_size=batch.value,
+                            geo_pool_size=pool.value,
+                            geo_timeout=timeout.value,
+                        )
+
+                    config = mesh_config
+
+                    print('Configuracao Mesh validada:', config)
+                    print(
+                        'Parametros tecnicos preservados '
+                        'conforme scenario.toml.'
+                    )
+                    return
+
                 ts,_=detect(p)
                 t=tech.value.strip().lower()
                 if planner.value is None or not t: raise ValueError('Escolha tecnologia e planner.')
@@ -213,10 +307,17 @@ def launch(intro=None):
 
 def build_candidates():
     global active, candidates, client, geo, key, kwargs, project, scenario
+    global _mesh_stage
     if config is None:
         raise RuntimeError('Confirme a configuração na interface primeiro.')
     # Snapshot: alterações na interface não afetam a sessão já aberta.
     active = dict(config)
+    _mesh_stage = None
+
+    if active["planner"] == "mesh":
+        scenario = None
+        candidates = None
+
     from cisei_scenario_sdk.planning_guard import planning_access
 
     with planning_access(active['path']):
@@ -225,7 +326,39 @@ def build_candidates():
             geo = None
         client = PlanningClient('http://network-service:8080', workspace=str(WORKSPACE), timeout=active['geo_timeout'])
         project = PlanningProject(str(active['path']))
-        scenario = client.open_project(project, planner=active['planner'])
+        from cisei_scenario_sdk.project_planner import (
+            resolve_project_planner,
+        )
+
+        resolve_project_planner(
+            active['path'],
+            requested=active['planner'],
+        )
+
+        scenario = client.open_project(
+            project,
+            planner=active['planner'],
+        )
+
+        if active['planner'] == 'mesh':
+            print('===== BUSCA DE REPETIDORES MESH =====')
+
+            scenario.add_repeaters(
+                geo_base_url='http://features:8080',
+            )
+
+            _mesh_stage = "repeaters_ready"
+
+            print('===== CONSTRUCAO DE CANDIDATOS =====')
+
+            candidates = scenario.build_candidate_edges()
+
+            _mesh_stage = "candidates_ready"
+
+            scenario.show_network(kind='candidate')
+
+            return
+
         kwargs = dict(planner=active['planner'], primary_tech=active['primary_tech'], limit_m=active['limit_m'])
         for key in ('degree','sector_aware'):
             if active[key] is not None: kwargs[key]=active[key]
@@ -235,18 +368,70 @@ def build_candidates():
         plot_network(scenario.export_result(), kind='candidate', save_path=project.path / 'candidate_network.html');
 
 
+def show_mesh_study(iteration, *, attempt, kind):
+    """Visualiza um estudo de repetidores da sessao Mesh ativa."""
+
+    current = globals().get("scenario")
+    current_config = globals().get("active") or {}
+
+    if current is None:
+        raise RuntimeError(
+            "Abra uma sessao de planejamento primeiro."
+        )
+
+    if current_config.get("planner") != "mesh":
+        raise RuntimeError(
+            "Estudos Mesh exigem uma sessao Mesh."
+        )
+
+    _require_mesh_stage(
+        "repeaters_ready",
+        "candidates_ready",
+        "metrics_ready",
+        "solved",
+        "pruned",
+        "saved",
+    )
+
+    if type(iteration) is not int or iteration < 1:
+        raise ValueError("Iteracao deve ser um inteiro positivo.")
+
+    if type(attempt) is not int or attempt < 1:
+        raise ValueError("Tentativa deve ser um inteiro positivo.")
+
+    if kind not in ("candidate", "final"):
+        raise ValueError("Kind deve ser candidate ou final.")
+
+    return current.show_mesh_study(
+        iteration,
+        attempt=attempt,
+        kind=kind,
+    )
+
+
 def inspect_candidates():
     global FeaturesNotebook, candidate_links, candidate_panel, geo
     from cisei_features_sdk.notebook import FeaturesNotebook
 
     geo = FeaturesNotebook("http://features:8080")
     candidate_links = scenario.get_candidate_links()
-    candidate_panel = scenario.show_link_browser(geo, candidate_links)
+    if active.get("planner") == "mesh":
+        from ..mesh_inspection import show_mesh_link_browser
+
+        candidate_panel = show_mesh_link_browser(
+            scenario,
+            geo,
+            candidate_links,
+            kind="candidate",
+        )
+    else:
+        candidate_panel = scenario.show_link_browser(geo, candidate_links)
 
 
 
 def compute_metrics():
     global display, inicio, metrics, progresso_lote, time
+    global _mesh_stage
     #metrics = scenario.compute_metrics()
     from IPython.display import display
     import time
@@ -260,6 +445,22 @@ def compute_metrics():
             flush=True,
         )
 
+    if active["planner"] == "mesh":
+        _require_mesh_stage("candidates_ready")
+
+        metrics = scenario.compute_metrics(
+            geo_base_url="http://features:8080",
+            geo_timeout=active["geo_timeout"],
+            geo_pool_size=active["geo_pool_size"],
+            batch_size=active["batch_size"],
+            on_batch=progresso_lote,
+        )
+
+        _mesh_stage = "metrics_ready"
+
+        scenario.show_metrics()
+        return
+
     metrics = scenario.compute_metrics(
         geo_timeout=active["geo_timeout"],
         geo_pool_size=active["geo_pool_size"],
@@ -271,12 +472,40 @@ def compute_metrics():
 
 
 def solve():
-    global solution
+    global solution, _mesh_stage
+
+    if active["planner"] == "mesh":
+        _require_mesh_stage("metrics_ready")
+
+        solution = scenario.solve()
+
+        _mesh_stage = "solved"
+        return
+
     solution = scenario.solve()
 
 
 
 def evaluate_and_save():
+    global _mesh_stage
+
+    if active["planner"] == "mesh":
+        _require_mesh_stage("solved", "pruned")
+
+        if _mesh_stage == "solved":
+            print("===== REMOCAO DE REPETIDORES NAO UTILIZADOS =====")
+
+            scenario.remove_unused_repeaters()
+
+            _mesh_stage = "pruned"
+
+        print("===== SALVAMENTO DO RESULTADO MESH =====")
+
+        scenario.save_result()
+
+        _mesh_stage = "saved"
+        return
+
     scenario.show_evaluation(rank_threshold=active["rank_threshold"])
     scenario.save_result(rank_threshold=active["rank_threshold"])
 
@@ -284,7 +513,16 @@ def evaluate_and_save():
 
 def show_saved_network():
     global saved_result
+
+    if active["planner"] == "mesh":
+        _require_mesh_stage("saved")
+
     saved_result = scenario.load_result()
+
+    if active["planner"] == "mesh":
+        scenario.show_network()
+        return
+
     plot_network(saved_result, kind="final", save_path=project.path / "solution_network.html");
 
 
@@ -292,7 +530,17 @@ def show_saved_network():
 def inspect_solution():
     global solution_links, solution_panel
     solution_links = scenario.get_solution_links()
-    solution_panel = scenario.show_link_browser(geo, solution_links)
+    if active.get("planner") == "mesh":
+        from ..mesh_inspection import show_mesh_link_browser
+
+        solution_panel = show_mesh_link_browser(
+            scenario,
+            geo,
+            solution_links,
+            kind="final",
+        )
+    else:
+        solution_panel = scenario.show_link_browser(geo, solution_links)
 
 
 

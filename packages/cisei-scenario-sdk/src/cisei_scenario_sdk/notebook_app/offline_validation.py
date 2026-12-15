@@ -38,6 +38,11 @@ def validate_project(project: str | Path, *, toml_text: str | None = None) -> di
                 errors.append('scenario.toml: raiz inválida.')
         except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
             errors.append(f'scenario.toml inválido: {exc}')
+    is_mesh = (
+        isinstance(scenario, dict)
+        and isinstance(scenario.get('mesh'), dict)
+    )
+
     if scenario is not None:
         required_sections = ('scenario','antennas','interfaces','devices','metrics','instances')
         for section in required_sections:
@@ -81,8 +86,12 @@ def validate_project(project: str | Path, *, toml_text: str | None = None) -> di
             if not _finite(iface.get('tx_power_dbm')):
                 errors.append(f'interfaces.{name}.tx_power_dbm deve ser finito.')
             tech = iface.get('tech')
-            if not isinstance(tech, str) or tech not in metrics:
+            if not isinstance(tech, str):
                 errors.append(f'interfaces.{name}.tech sem metrics correspondente: {tech!r}.')
+            elif not is_mesh and tech not in metrics:
+                errors.append(f'interfaces.{name}.tech sem metrics correspondente: {tech!r}.')
+            elif is_mesh and not tech.strip():
+                errors.append(f'interfaces.{name}.tech inválido: {tech!r}.')
         for name, dev in devices.items():
             if not isinstance(dev, dict):
                 errors.append(f'devices.{name}: esperado objeto.'); continue
@@ -171,6 +180,40 @@ def validate_project(project: str | Path, *, toml_text: str | None = None) -> di
                 if scenario is not None and isinstance(scenario.get('devices'), dict):
                     for profile in sorted(profiles - set(scenario['devices'])):
                         errors.append(f'Perfil usado no nodes.csv não definido em [devices]: {profile}.')
+                if is_mesh:
+                    required_techs = set()
+
+                    for profile in sorted(profiles):
+                        device = devices.get(profile)
+
+                        if not isinstance(device, dict):
+                            continue
+
+                        interface_ids = device.get('interfaces')
+
+                        if not isinstance(interface_ids, list):
+                            continue
+
+                        for interface_id in interface_ids:
+                            if not isinstance(interface_id, str):
+                                continue
+
+                            interface = interfaces.get(interface_id)
+
+                            if not isinstance(interface, dict):
+                                continue
+
+                            tech = interface.get('tech')
+
+                            if isinstance(tech, str) and tech.strip():
+                                required_techs.add(tech)
+
+                    for tech in sorted(required_techs - set(metrics)):
+                        errors.append(
+                            f'Métrica obrigatória para os nós '
+                            f'originais ausente: metrics.{tech}.'
+                        )
+
         except (OSError, UnicodeError, csv.Error) as exc:
             errors.append(f'Falha ao ler nodes.csv: {exc}')
     # A checagem do motor é intencionalmente não executada nesta versão.

@@ -138,6 +138,11 @@ def initialize_agent(state, *, translator=None):
         domain_context_provider=provider,
         language=t.language,
         preferred_technology=state.preferred_technology,
+        **(
+            {"preferred_planner": state.preferred_planner}
+            if getattr(state, "preferred_planner", None) is not None
+            else {}
+        ),
     )
 
     state.agent = agent
@@ -308,6 +313,92 @@ def response_text(response, *, status=None, translator=None):
     if isinstance(response, dict):
         action = response.get("action")
 
+
+        if action in {
+            "poles_pending",
+            "propose_poles_inventory",
+            "poles_ready",
+        }:
+
+            labels = {
+                "pt": {
+                    "pending": "Nós validados. Inventário de postes pendente.",
+                    "proposal": "Proposta de inventário de postes",
+                    "mapping": "Mapeamento declarativo dos postes",
+                    "preview": "Resultado da compilação experimental",
+                    "approval": "Comando de confirmação",
+                    "unpublished": "Nenhum arquivo definitivo de postes foi publicado.",
+                    "ready": "Inventário de postes validado e publicado.",
+                    "scenario": "Início da configuração técnica do cenário.",
+                },
+                "en": {
+                    "pending": "Nodes validated. Pole inventory pending.",
+                    "proposal": "Pole inventory proposal",
+                    "mapping": "Declarative pole mapping",
+                    "preview": "Experimental compilation result",
+                    "approval": "Confirmation command",
+                    "unpublished": "No final pole inventory files have been published.",
+                    "ready": "Pole inventory validated and published.",
+                    "scenario": "Starting technical scenario configuration.",
+                },
+                "es": {
+                    "pending": "Nodos validados. Inventario de postes pendiente.",
+                    "proposal": "Propuesta de inventario de postes",
+                    "mapping": "Mapeo declarativo de postes",
+                    "preview": "Resultado de la compilación experimental",
+                    "approval": "Comando de confirmación",
+                    "unpublished": "No se han publicado archivos definitivos de postes.",
+                    "ready": "Inventario de postes validado y publicado.",
+                    "scenario": "Inicio de la configuración técnica del escenario.",
+                },
+            }[t.language]
+
+            def formatted(value):
+                return json.dumps(
+                    value,
+                    indent=2,
+                    ensure_ascii=False,
+                    default=str,
+                )
+
+            if action == "poles_pending":
+
+                sections = [
+                    labels["pending"],
+                    str(response.get("nodes_path", "")),
+                ]
+
+            elif action == "propose_poles_inventory":
+
+                sections = [
+                    labels["proposal"],
+                    str(response.get("explanation", "")),
+                    labels["mapping"],
+                    formatted(response.get("mapping", {})),
+                    labels["preview"],
+                    formatted(response.get("preview", {})),
+                    labels["unpublished"],
+                    labels["approval"] + ":",
+                    str(response.get("confirmation_command", "")),
+                ]
+
+            else:
+
+                sections = [
+                    labels["ready"],
+                    str(response.get("poles_path", "")),
+                    formatted(response.get("publication", {})),
+                    labels["scenario"],
+                ]
+
+            sections.append(
+                str(response.get("question", ""))
+            )
+
+            return "\\n\\n".join(
+                section for section in sections
+                if section.strip()
+            )
 
         if action == "propose_nodes_inventory":
 

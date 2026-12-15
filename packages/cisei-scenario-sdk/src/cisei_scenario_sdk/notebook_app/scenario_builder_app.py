@@ -65,6 +65,28 @@ def launch(intro=None):
         style={"description_width": "initial"},
     )
 
+    planner_labels = {
+        "pt": ("Modalidade de planejamento", "Nao especificada"),
+        "en": ("Planning mode", "Unspecified"),
+        "es": ("Modalidad de planificacion", "No especificada"),
+    }
+
+    def planner_options():
+        return [
+            (planner_labels[translator.language][1], None),
+            ("Cell", "cell"),
+            ("Graph", "graph"),
+            ("Mesh", "mesh"),
+        ]
+
+    planner = widgets.Dropdown(
+        options=planner_options(),
+        value=None,
+        description=planner_labels[translator.language][0] + ":",
+        layout=widgets.Layout(width="95%"),
+        style={"description_width": "initial"},
+    )
+
     refresh = widgets.Button(description=translator("builder.refresh_projects"))
     open_project = widgets.Button(description=translator("builder.open_project"), button_style="success")
     status = widgets.Output()
@@ -119,6 +141,7 @@ def launch(intro=None):
         refresh.layout.display = "" if mode.value == "existing" else "none"
         new_name.layout.display = "" if mode.value == "new" else "none"
         technology.layout.display = "" if mode.value == "new" else "none"
+        planner.layout.display = "" if mode.value == "new" else "none"
 
     def activate_project(_):
         nonlocal PROJECT_NAME, app
@@ -175,7 +198,12 @@ def launch(intro=None):
                 if recovery_root.is_symlink() or not recovery_root.is_dir():
                     raise ValueError(translator("builder.invalid_project_directory"))
 
+                from cisei_scenario_sdk.poles_inventory_publication import (
+                    recover_poles_transaction,
+                )
+
                 recover_nodes_transaction(recovery_root)
+                recover_poles_transaction(recovery_root)
 
                 if recover_scenario_transaction(recovery_root):
                     print(translator("builder.transaction_recovered"))
@@ -192,6 +220,11 @@ def launch(intro=None):
                         if mode.value == "new"
                         else None
                     ),
+                    preferred_planner=(
+                        planner.value
+                        if mode.value == "new"
+                        else None
+                    ),
                 )
                 with app_output:
                     clear_output()
@@ -199,7 +232,7 @@ def launch(intro=None):
                 PROJECT_NAME = name
                 app = candidate
                 sync_project_browser(PROJECT_NAME)
-                for control in (mode, projects, new_name, technology, refresh, open_project):
+                for control in (mode, projects, new_name, planner, technology, refresh, open_project):
                     control.disabled = True
                 print(translator("builder.active_project", path=target))
                 update_planning()
@@ -392,6 +425,17 @@ def launch(intro=None):
         }
 
     def validate_planning_files(p):
+        from cisei_scenario_sdk.planning_guard import (
+            require_planning_ready,
+        )
+        from cisei_scenario_sdk.project_planner import (
+            resolve_project_planner,
+        )
+
+        if resolve_project_planner(p) == "mesh":
+            require_planning_ready(p)
+            return p
+
         result = _validate_planning_files_structure(p)
 
         require_resolved_coordinates(p)
@@ -403,6 +447,7 @@ def launch(intro=None):
         for transaction_name in (
             ".nodes_transaction",
             ".scenario_transaction",
+            ".poles_transaction",
         ):
             pending = p / transaction_name
 
@@ -561,6 +606,7 @@ def launch(intro=None):
         selected_mode = mode.value
         selected_project = projects.value
         selected_technology = technology.value
+        selected_planner = planner.value
 
         mode.description = translator("builder.mode") + ":"
         mode.options = [
@@ -587,6 +633,10 @@ def launch(intro=None):
         technology.description = translator("builder.technology") + ":"
         technology.options = technology_options()
         technology.value = selected_technology
+
+        planner.description = planner_labels[translator.language][0] + ":"
+        planner.options = planner_options()
+        planner.value = selected_planner
         refresh.description = translator("builder.refresh_projects")
         open_project.description = translator("builder.open_project")
         check_button.description = translator("builder.check_files")
@@ -621,6 +671,6 @@ def launch(intro=None):
             ),
         )
 
-    _active_interface = widgets.VBox([language_header, mode, projects, new_name, technology, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output])
+    _active_interface = widgets.VBox([language_header, mode, projects, new_name, planner, technology, widgets.HBox([refresh, open_project]), status, planning_status, widgets.HBox([check_button, planning_button]), planning_output, app_output])
     _active_interface_intro = intro
     display(_active_interface)

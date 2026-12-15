@@ -20,3 +20,4 @@ class BuilderState:
     inventory_sha256: str | None = None
     inventory_provenance: dict | None = None
     preferred_technology: str | None = None
+    preferred_planner: str | None = None
