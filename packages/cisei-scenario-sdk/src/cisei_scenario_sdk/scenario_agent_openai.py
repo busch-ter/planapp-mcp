@@ -16,7 +16,8 @@ from cisei_scenario_sdk.scenario_project import ScenarioProject, normalize_proje
 from cisei_scenario_sdk.scenario_agent import ScenarioAgent
 from cisei_scenario_sdk.project_planner import (
     resolve_project_planner,
-    save_project_planner,
+    resolve_project_technology,
+    save_project_preferences,
 )
 from cisei_scenario_sdk.nodes_compiler import (
     NodesCompiler,
@@ -108,7 +109,6 @@ class ScenarioAgentOpenAI:
         from .project_examples import selected_technologies
 
         selected_technologies(preferred_technology)
-        self.preferred_technology = preferred_technology
 
         self.set_language(language)
 
@@ -117,6 +117,11 @@ class ScenarioAgentOpenAI:
         self.preferred_planner = resolve_project_planner(
             Path(project.path),
             requested=preferred_planner,
+        )
+
+        self.preferred_technology = resolve_project_technology(
+            Path(project.path),
+            requested=preferred_technology,
         )
 
         if domain_context_sections is not None:
@@ -173,11 +178,25 @@ class ScenarioAgentOpenAI:
         # Não são requisitos do usuário nem valores canônicos do cenário.
         self._project_evidence: dict[str, Any] = {}
 
-        if preferred_planner is not None:
-            save_project_planner(
+        if (
+            preferred_planner is not None
+            or preferred_technology is not None
+        ):
+            save_project_preferences(
                 Path(project.path),
-                self.preferred_planner,
+                planner=preferred_planner,
+                preferred_technology=preferred_technology,
             )
+
+        self.preferred_planner = resolve_project_planner(
+            Path(project.path),
+            requested=preferred_planner,
+        )
+
+        self.preferred_technology = resolve_project_technology(
+            Path(project.path),
+            requested=preferred_technology,
+        )
 
         self.pending_poles_inventory = None
 

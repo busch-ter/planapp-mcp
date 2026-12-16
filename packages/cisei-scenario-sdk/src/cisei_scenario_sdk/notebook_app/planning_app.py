@@ -59,6 +59,65 @@ def launch(intro=None):
     rank = w.FloatText(description='Rank limite:', value=2)
     pool = w.IntText(description='Geo pool:', value=1)
     timeout = w.FloatText(description='Timeout (s):', value=7200)
+    mesh_widgets = {
+        'max_repeaters': w.IntText(),
+        'max_candidates': w.IntText(),
+        'segment_threshold': w.FloatText(),
+        'search_heuristic': w.Dropdown(
+            options=['sector_band', 'dual_cone']
+        ),
+        'search_midpoint': w.Checkbox(),
+        'parent_candidates': w.IntText(),
+        'corridor_m': w.FloatText(),
+        'final_degree': w.IntText(),
+    }
+
+    for key, control in mesh_widgets.items():
+        control.description = key
+        control.style.description_width = '160px'
+        control.layout.width = '380px'
+
+    mesh_box = w.VBox([
+        w.HTML('<h3>Parâmetros Mesh</h3>'),
+        *mesh_widgets.values(),
+    ])
+    mesh_box.layout.display = 'none'
+
+    def mesh_options():
+        return {
+            key: control.value
+            for key, control in mesh_widgets.items()
+        }
+
+    def validate_mesh_options(values):
+        bounds = {
+            'max_repeaters': (0, 20),
+            'max_candidates': (1, 50),
+            'parent_candidates': (1, 20),
+            'final_degree': (1, 50),
+        }
+
+        for key, (minimum, maximum) in bounds.items():
+            value = values[key]
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f'{key}: valor inválido.')
+
+        for key, minimum in (
+            ('segment_threshold', 1),
+            ('corridor_m', 0),
+        ):
+            value = values[key]
+            if not math.isfinite(value) or value < minimum:
+                raise ValueError(f'{key}: valor inválido.')
+
+        if values['search_heuristic'] not in (
+            'sector_band', 'dual_cone'
+        ):
+            raise ValueError('search_heuristic inválida.')
+
+        if type(values['search_midpoint']) is not bool:
+            raise ValueError('search_midpoint inválido.')
+
     status = w.Output()
     apply = w.Button(description='Confirmar configuração', button_style='success', layout=w.Layout(width='240px'))
     config = None
@@ -100,6 +159,11 @@ def launch(intro=None):
             degree.disabled = False
             sector.disabled = False
             rank.disabled = False
+            mesh_box.layout.display = 'none'
+
+            for control in (limit, degree, sector, rank):
+                control.layout.display = ''
+
             apply.disabled = True
             try:
                 p = selected_path()
@@ -129,17 +193,40 @@ def launch(intro=None):
 
                 if selected_planner == 'mesh':
                     tech.disabled = True
-                    limit.disabled = True
-                    degree.disabled = True
-                    sector.disabled = True
+                    limit.disabled = False
+                    degree.disabled = False
+                    sector.disabled = False
                     rank.disabled = True
+
+                    for control in (limit, degree, sector, rank):
+                        control.layout.display = ''
+
+                    with (p / 'scenario.toml').open('rb') as stream:
+                        mesh_spec = tomllib.load(stream)['mesh']
+
+                    values = {
+                        **mesh_spec,
+                        **mesh_spec.get('network', {}),
+                    }
+
+                    initial = {
+                        key: values[key]
+                        for key in mesh_widgets
+                    }
+
+                    validate_mesh_options(initial)
+
+                    for key, control in mesh_widgets.items():
+                        control.value = initial[key]
+
+                    mesh_box.layout.display = ''
 
                     print('poles.csv:', 'OK' if
                           (p / 'poles.csv').is_file()
                           else 'ausente')
 
                     print(
-                        'Mesh: parametros definidos no scenario.toml.'
+                        'Mesh: parâmetros carregados do scenario.toml e editáveis.'
                     )
                     apply.disabled = False
                 else:
@@ -230,8 +317,21 @@ def launch(intro=None):
                             'Parametros operacionais invalidos.'
                         )
 
+                    options = mesh_options()
+                    validate_mesh_options(options)
+
+                    if not math.isfinite(limit.value) or limit.value <= 0:
+                        raise ValueError('Limite de distância inválido.')
+
+                    if degree.value < 0:
+                        raise ValueError('Degree inválido.')
+
                     with planning_access(p):
                         mesh_config = dict(
+                            mesh_options=options,
+                            limit_m=limit.value,
+                            degree=degree.value or None,
+                            sector_aware=sector.value,
                             path=p,
                             planner='mesh',
                             batch_size=batch.value,
@@ -243,8 +343,8 @@ def launch(intro=None):
 
                     print('Configuracao Mesh validada:', config)
                     print(
-                        'Parametros tecnicos preservados '
-                        'conforme scenario.toml.'
+                        'Parâmetros editados serão utilizados nesta '
+                        'execução, sem alterar o scenario.toml.'
                     )
                     return
 
@@ -266,6 +366,9 @@ def launch(intro=None):
     advanced=w.Accordion(children=[w.VBox([degree,sector,rank,pool,timeout])]); advanced.set_title(0,'Parâmetros avançados (degree=0: padrão SDK)'); advanced.selected_index=None
     mode.observe(change_mode,names='value'); projects.observe(inspect_project,names='value')
     for widget in [tech,planner,limit,batch,degree,sector,rank,pool,timeout]: widget.observe(invalidate,names='value')
+    for control in mesh_widgets.values():
+        control.observe(invalidate, names='value')
+
     refresh.on_click(reload_projects); create.on_click(create_project); save_inputs.on_click(store_files); apply.on_click(confirm_config)
     # Recebe o projeto selecionado no Scenario Builder.
     from .notebook_intro import consume_planning_context
@@ -294,6 +397,7 @@ def launch(intro=None):
         planner,
         limit,
         batch,
+        mesh_box,
         advanced,
         apply,
         status,
@@ -345,13 +449,27 @@ def build_candidates():
 
             scenario.add_repeaters(
                 geo_base_url='http://features:8080',
+                **active.get('mesh_options', {}),
             )
 
             _mesh_stage = "repeaters_ready"
 
             print('===== CONSTRUCAO DE CANDIDATOS =====')
 
-            candidates = scenario.build_candidate_edges()
+            mesh_candidate_options = {
+                key: active[key]
+                for key in ('limit_m', 'degree', 'sector_aware')
+                if key in active and active[key] is not None
+            }
+
+            print(
+                'Parâmetros de candidatos:',
+                mesh_candidate_options,
+            )
+
+            candidates = scenario.build_candidate_edges(
+                **mesh_candidate_options
+            )
 
             _mesh_stage = "candidates_ready"
 

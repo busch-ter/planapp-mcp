@@ -348,5 +348,88 @@ class MeshOpeningTests(unittest.TestCase):
         self.assertEqual(app._mesh_stage, "repeaters_ready")
 
 
+
+    def test_MP22_mesh_parameter_forwarding(self):
+        options = {
+            "max_repeaters": 8,
+            "max_candidates": 12,
+            "segment_threshold": 3.5,
+            "search_heuristic": "dual_cone",
+            "search_midpoint": True,
+            "parent_candidates": 4,
+            "corridor_m": 2500.0,
+            "final_degree": 5,
+        }
+
+        app.config["mesh_options"] = options.copy()
+
+        app.build_candidates()
+
+        self.scenario.add_repeaters.assert_called_once_with(
+            geo_base_url="http://features:8080",
+            **options,
+        )
+
+        self.assertEqual(
+            app.config["mesh_options"],
+            options,
+        )
+
+        self.assertEqual(
+            app._mesh_stage,
+            "candidates_ready",
+        )
+
+    def test_MP23_candidate_parameter_forwarding(self):
+        app.config.update(
+            limit_m=5000.0,
+            degree=6,
+            sector_aware=True,
+        )
+
+        app.build_candidates()
+
+        self.scenario.build_candidate_edges.assert_called_once_with(
+            limit_m=5000.0,
+            degree=6,
+            sector_aware=True,
+        )
+
+    def test_MP24_preserve_zero_and_false(self):
+        app.config["mesh_options"] = {
+            "max_repeaters": 0,
+            "search_midpoint": False,
+            "corridor_m": 0.0,
+        }
+
+        app.config["sector_aware"] = False
+
+        app.build_candidates()
+
+        self.scenario.add_repeaters.assert_called_once_with(
+            geo_base_url="http://features:8080",
+            max_repeaters=0,
+            search_midpoint=False,
+            corridor_m=0.0,
+        )
+
+        self.scenario.build_candidate_edges.assert_called_once_with(
+            sector_aware=False,
+        )
+
+    def test_MP25_omit_unspecified_candidate_parameters(self):
+        app.config.update(
+            limit_m=5000.0,
+            degree=None,
+            sector_aware=None,
+        )
+
+        app.build_candidates()
+
+        self.scenario.build_candidate_edges.assert_called_once_with(
+            limit_m=5000.0,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

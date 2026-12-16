@@ -23,7 +23,8 @@ def create_state(
     from ..project_planner import (
         validate_planner,
         resolve_project_planner,
-        save_project_planner,
+        resolve_project_technology,
+        save_project_preferences,
     )
 
     validate_planner(preferred_planner)
@@ -33,18 +34,30 @@ def create_state(
     data_root = project_root / "data"
     data_root.mkdir(parents=True, exist_ok=True)
 
+    if (
+        preferred_planner is not None
+        or preferred_technology is not None
+    ):
+        save_project_preferences(
+            project_root,
+            planner=preferred_planner,
+            preferred_technology=preferred_technology,
+        )
+
     planner = resolve_project_planner(
         project_root,
         requested=preferred_planner,
     )
 
-    if preferred_planner is not None:
-        save_project_planner(project_root, preferred_planner)
+    technology = resolve_project_technology(
+        project_root,
+        requested=preferred_technology,
+    )
 
     return BuilderState(workspace, Path(code_root), name, project_root, data_root,
                         project_root / "nodes.csv", project_root / "scenario.toml",
                         NodesCompiler(project_root),
-                        preferred_technology=preferred_technology,
+                        preferred_technology=technology,
                         preferred_planner=planner)
 
 

@@ -19,6 +19,7 @@ from .nodes_transaction import _locked
 PLANNERS = frozenset({"cell", "graph", "mesh"})
 METADATA_FILE = ".cisei_project.json"
 SCHEMA_VERSION = 1
+PREFERENCES_SCHEMA_VERSION = 2
 
 
 class ProjectPlannerError(ValueError):
@@ -85,15 +86,34 @@ def _reject_duplicate_keys(pairs):
     return result
 
 
-def load_project_planner(
-    project_path: str | Path,
+def validate_preferred_technology(
+    technology: str | None,
 ) -> str | None:
+
+    from .project_examples import selected_technologies
+
+    try:
+        selected_technologies(technology)
+    except ValueError as exc:
+        raise ProjectPlannerError(str(exc)) from exc
+
+    return technology
+
+
+def load_project_preferences(
+    project_path: str | Path,
+) -> dict[str, str | None]:
 
     root = _project_root(project_path)
     path = root / METADATA_FILE
 
+    empty = {
+        "planner": None,
+        "preferred_technology": None,
+    }
+
     if not _safe_optional_file(path):
-        return None
+        return empty
 
     try:
         with path.open("r", encoding="utf-8") as handle:
@@ -112,26 +132,86 @@ def load_project_planner(
             "Metadados do projeto devem ser um objeto JSON."
         )
 
-    if set(data) != {"schema_version", "planner"}:
-        raise ProjectPlannerError(
-            "Estrutura dos metadados do projeto invalida."
-        )
+    version = data.get("schema_version")
 
-    version = data["schema_version"]
-
-    if type(version) is not int or version != SCHEMA_VERSION:
+    if type(version) is not int or version not in (
+        SCHEMA_VERSION,
+        PREFERENCES_SCHEMA_VERSION,
+    ):
         raise ProjectPlannerError(
             f"Versao de metadados nao suportada: {version!r}"
         )
 
+    expected = {"schema_version", "planner"}
+
+    if version == PREFERENCES_SCHEMA_VERSION:
+        expected.add("preferred_technology")
+
+    if set(data) != expected:
+        raise ProjectPlannerError(
+            "Estrutura dos metadados do projeto invalida."
+        )
+
     planner = validate_planner(data["planner"])
 
-    if planner is None:
+    technology = validate_preferred_technology(
+        data.get("preferred_technology")
+    )
+
+    if version == SCHEMA_VERSION and planner is None:
         raise ProjectPlannerError(
             "Modalidade persistida nao pode ser nula."
         )
 
-    return planner
+    if planner is None and technology is None:
+        raise ProjectPlannerError(
+            "Metadados sem preferencias definidas."
+        )
+
+    return {
+        "planner": planner,
+        "preferred_technology": technology,
+    }
+
+
+def load_project_planner(
+    project_path: str | Path,
+) -> str | None:
+
+    return load_project_preferences(
+        project_path
+    )["planner"]
+
+
+def load_project_technology(
+    project_path: str | Path,
+) -> str | None:
+
+    return load_project_preferences(
+        project_path
+    )["preferred_technology"]
+
+
+def resolve_project_technology(
+    project_path: str | Path,
+    *,
+    requested: str | None = None,
+) -> str | None:
+
+    requested = validate_preferred_technology(requested)
+    persisted = load_project_technology(project_path)
+
+    if (
+        requested is not None
+        and persisted is not None
+        and requested != persisted
+    ):
+        raise ProjectPlannerError(
+            "Tecnologia solicitada diverge da persistida: "
+            f"{requested!r} != {persisted!r}."
+        )
+
+    return persisted if persisted is not None else requested
 
 
 def _published_scenario_is_mesh(
@@ -221,18 +301,24 @@ def _sync_directory(root: Path) -> None:
         os.close(fd)
 
 
-def save_project_planner(
+def save_project_preferences(
     project_path: str | Path,
-    planner: str,
+    *,
+    planner: str | None = None,
+    preferred_technology: str | None = None,
 ) -> Path:
 
     root = _project_root(project_path)
 
     planner = validate_planner(planner)
 
-    if planner is None:
+    preferred_technology = validate_preferred_technology(
+        preferred_technology
+    )
+
+    if planner is None and preferred_technology is None:
         raise ProjectPlannerError(
-            "Informe explicitamente a modalidade."
+            "Informe explicitamente pelo menos uma preferencia."
         )
 
     target = root / METADATA_FILE
@@ -251,25 +337,49 @@ def save_project_planner(
                     f"Transacao pendente: {name}"
                 )
 
-        resolved = resolve_project_planner(
+        resolve_project_planner(
             root,
             requested=planner,
         )
 
-        if resolved != planner:
-            raise ProjectPlannerError(
-                "Modalidade de planejamento divergente."
-            )
+        resolve_project_technology(
+            root,
+            requested=preferred_technology,
+        )
 
-        existing = load_project_planner(root)
+        existing = load_project_preferences(root)
 
-        if existing == planner:
+        merged = {
+            "planner": (
+                planner
+                if planner is not None
+                else existing["planner"]
+            ),
+            "preferred_technology": (
+                preferred_technology
+                if preferred_technology is not None
+                else existing["preferred_technology"]
+            ),
+        }
+
+        if existing == merged:
             return target
 
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "planner": planner,
-        }
+        target_exists = _safe_optional_file(target)
+
+        if merged["preferred_technology"] is None:
+            payload = {
+                "schema_version": SCHEMA_VERSION,
+                "planner": merged["planner"],
+            }
+        else:
+            payload = {
+                "schema_version": PREFERENCES_SCHEMA_VERSION,
+                "planner": merged["planner"],
+                "preferred_technology": (
+                    merged["preferred_technology"]
+                ),
+            }
 
         fd, name = tempfile.mkstemp(
             prefix=".cisei_project_",
@@ -295,8 +405,23 @@ def save_project_planner(
                 handle.flush()
                 os.fsync(handle.fileno())
 
-            # Publicacao atomica sem sobrescrita.
-            os.link(temporary, target)
+            # Verificar novamente antes da publicacao.
+            if load_project_preferences(root) != existing:
+                raise ProjectPlannerError(
+                    "Preferencias alteradas durante a publicacao."
+                )
+
+            if _safe_optional_file(target) != target_exists:
+                raise ProjectPlannerError(
+                    "Metadados alterados durante a publicacao."
+                )
+
+            if target_exists:
+                # Complementacao autorizada de metadados.
+                os.replace(temporary, target)
+            else:
+                # Criacao exclusiva, sem sobrescrita.
+                os.link(temporary, target)
 
             _sync_directory(root)
 
@@ -304,3 +429,41 @@ def save_project_planner(
             temporary.unlink(missing_ok=True)
 
         return target
+
+
+def save_project_planner(
+    project_path: str | Path,
+    planner: str,
+) -> Path:
+
+    planner = validate_planner(planner)
+
+    if planner is None:
+        raise ProjectPlannerError(
+            "Informe explicitamente a modalidade."
+        )
+
+    return save_project_preferences(
+        project_path,
+        planner=planner,
+    )
+
+
+def save_project_technology(
+    project_path: str | Path,
+    preferred_technology: str,
+) -> Path:
+
+    preferred_technology = validate_preferred_technology(
+        preferred_technology
+    )
+
+    if preferred_technology is None:
+        raise ProjectPlannerError(
+            "Informe explicitamente a tecnologia."
+        )
+
+    return save_project_preferences(
+        project_path,
+        preferred_technology=preferred_technology,
+    )
